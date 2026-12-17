@@ -28,10 +28,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,10 +45,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,6 +74,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -66,8 +83,11 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -78,19 +98,29 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.eta.R
+import io.github.mangi.eta.data.model.ChatBackgroundType
+import io.github.mangi.eta.data.model.ChatChromeStyle
 import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.data.repository.SpeechSettingsRepository
+import io.github.mangi.eta.ui.app.LocalAppearanceSettings
+import io.github.mangi.eta.ui.components.chat.shell.ChatShellMode
+import io.github.mangi.eta.ui.components.chat.shell.LocalChatShellMode
+import io.github.mangi.eta.ui.components.chat.shell.flatInputContainer
+import io.github.mangi.eta.ui.components.chat.shell.rememberFlatChatPalette
 import io.github.mangi.eta.ui.markdown.EditorialLineHeightStyle
 import io.github.mangi.eta.ui.model.AgentContextUsageUi
 import io.github.mangi.eta.ui.model.PendingFileReferenceUi
 import io.github.mangi.eta.ui.model.PendingImageUi
 import io.github.mangi.eta.ui.model.QueuedMessageUi
+import io.github.mangi.eta.ui.model.QuotedMessageUi
 import io.github.mangi.eta.ui.components.SpeechDictationButton
 import io.github.mangi.eta.ui.components.SpeechInputFeedback
 import io.github.mangi.eta.ui.components.rememberSpeechInput
+import io.github.mangi.eta.ui.components.shortLabel
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
@@ -147,12 +177,15 @@ internal fun AgentChatInputBar(
     queuedMessages: List<QueuedMessageUi> = emptyList(),
     inputSyncVersion: Int = 0,
     focusInputOnSync: Boolean = true,
+    quotedMessage: QuotedMessageUi? = null,
+    onClearQuotedMessage: () -> Unit = {},
     isEditingMessage: Boolean,
     editHasLaterTurns: Boolean,
     preserveFollowingMessages: Boolean,
     onReasoningEffortChange: (ReasoningEffort) -> Unit,
     onCompactContext: () -> Unit,
     canCompactContext: Boolean,
+    onOpenTokenUsageDashboard: () -> Unit = {},
     onSubmit: (String) -> Unit,
     onInterruptAndSubmit: (String) -> Unit = onSubmit,
     onSteerQueuedMessage: (String) -> Unit = {},
@@ -224,7 +257,7 @@ internal fun AgentChatInputBar(
         if (isEditingMessage || wasEditingMessage || versionChanged) {
             textFieldState.setTextAndPlaceCursorAtEnd(input)
         }
-        if (isEditingMessage || (versionChanged && input.isNotEmpty() && focusInputOnSync)) {
+        if (isEditingMessage || (versionChanged && focusInputOnSync && (input.isNotEmpty() || quotedMessage != null))) {
             focusRequester.requestFocus()
             keyboard?.show()
         }
@@ -306,6 +339,26 @@ internal fun AgentChatInputBar(
         }
 
         AnimatedVisibility(
+            visible = quotedMessage != null && !isEditingMessage,
+            enter = fadeIn(tween(160)) + expandVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                expandFrom = Alignment.Bottom,
+            ),
+            exit = fadeOut(tween(100)) + shrinkVertically(tween(140)),
+        ) {
+            quotedMessage?.let { quote ->
+                QuotedMessageBar(
+                    quote = quote,
+                    onClear = onClearQuotedMessage,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
+        }
+
+        AnimatedVisibility(
             visible = isEditingMessage,
             enter = fadeIn(tween(160)),
             exit = fadeOut(tween(100)) + shrinkVertically(tween(140)),
@@ -325,13 +378,52 @@ internal fun AgentChatInputBar(
             )
         }
 
+        val flatShell = LocalChatShellMode.current == ChatShellMode.FlatMinimal
+        val flatPalette = if (flatShell) rememberFlatChatPalette() else null
+        val appearance = LocalAppearanceSettings.current
+        val useLiquidGlassInput = flatPalette != null &&
+            appearance.chatChromeStyle == ChatChromeStyle.LIQUID_GLASS &&
+            glassBackdrop != null &&
+            isRuntimeShaderSupported()
+        val liquidInputShape = remember { GlassShape(26.dp) }
+        val focusManager = LocalFocusManager.current
+        val density = LocalDensity.current
+        var isInputFocused by remember { mutableStateOf(false) }
+        val imeVisible = WindowInsets.ime.getBottom(density) > 0
+        var wasImeVisible by remember { mutableStateOf(false) }
+        LaunchedEffect(imeVisible) {
+            if (wasImeVisible && !imeVisible) {
+                kotlinx.coroutines.delay(80)
+                if (textFieldState.text.isEmpty() &&
+                    pendingImages.isEmpty() &&
+                    pendingFileReferences.isEmpty() &&
+                    quotedMessage == null &&
+                    !isEditingMessage
+                ) {
+                    focusManager.clearFocus()
+                }
+            }
+            wasImeVisible = imeVisible
+        }
+        val isFlatExpanded = isInputFocused ||
+            textFieldState.text.isNotEmpty() ||
+            pendingImages.isNotEmpty() ||
+            pendingFileReferences.isNotEmpty() ||
+            isEditingMessage ||
+            isHoldingSpeech
+        val flatCornerRadius by animateDpAsState(
+            targetValue = if (isFlatExpanded) 24.dp else 28.dp,
+            animationSpec = tween(durationMillis = 160),
+            label = "flat_input_corner",
+        )
+
         val isDark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
         val inputBg = if (!isDark && MiuixTheme.colorScheme.surfaceContainer == MiuixTheme.colorScheme.surface) {
             Color(0xFFF5F6F8)
         } else {
             MiuixTheme.colorScheme.surfaceContainer
         }
-        val defaultInputBorderColor = MiuixTheme.colorScheme.outline.copy(alpha = 0.5f)
+        val defaultInputBorderColor = flatPalette?.borderSubtle ?: MiuixTheme.colorScheme.outline.copy(alpha = 0.5f)
         val inputBorderColor by animateColorAsState(
             targetValue = when {
                 isHoldingSpeech && holdCancelling -> StatusError.copy(alpha = 0.45f)
@@ -342,12 +434,107 @@ internal fun AgentChatInputBar(
             label = "input_container_border",
         )
         val inputBorderWidth by animateDpAsState(
-            targetValue = if (isHoldingSpeech) 1.dp else 0.5.dp,
+            targetValue = if (isHoldingSpeech) 1.dp else if (flatShell) 0.75.dp else 0.5.dp,
             animationSpec = tween(durationMillis = 160),
             label = "input_container_border_width",
         )
         val inputShape = remember { GlassShape(24.dp) }
         var inputContainerTopPx by remember { mutableFloatStateOf(0f) }
+
+        val enterToSend = appearance.enterToSendEnabled
+        val submitDraftFromKeyboard: () -> Unit = {
+            if (canSend && !isCompacting) {
+                dictation.cancel()
+                val submittedText = textFieldState.text.toString()
+                textFieldState.clearText()
+                if (isStreaming) {
+                    onInterruptAndSubmit(submittedText)
+                } else {
+                    onSubmit(submittedText)
+                }
+            }
+        }
+
+        val inputTextStyle = MiuixTheme.textStyles.body1.copy(
+            lineHeight = 22.sp,
+            lineHeightStyle = EditorialLineHeightStyle,
+        )
+        val character = LocalRoleplayChat.current
+        val inputBoxContent: @Composable (Modifier) -> Unit = { boxModifier ->
+            Box(
+                modifier = boxModifier,
+                contentAlignment = if (flatPalette != null && !isFlatExpanded) {
+                    Alignment.CenterStart
+                } else {
+                    Alignment.TopStart
+                },
+            ) {
+                if (textFieldState.text.isBlank()) {
+                    val hintColor by animateColorAsState(
+                        targetValue = when {
+                            isHoldingSpeech && holdCancelling -> StatusError
+                            isHoldingSpeech -> MiuixTheme.colorScheme.primary
+                            else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        },
+                        animationSpec = tween(durationMillis = 150),
+                        label = "input_hint_color",
+                    )
+                    Text(
+                        text = when {
+                            isHoldingSpeech && holdCancelling ->
+                                stringResource(R.string.speech_hold_release_to_cancel)
+                            isHoldingSpeech -> stringResource(R.string.voice_release_to_send)
+                            // 角色对话的占位文字跟随角色，避免“交给 Eta”打断沉浸感。
+                            character != null && isStreaming ->
+                                stringResource(R.string.chat_character_typing, character.characterName)
+                            character != null ->
+                                stringResource(R.string.chat_character_input_hint, character.characterName)
+                            isStreaming -> stringResource(R.string.chat_eta_working)
+                            !placeholderOverride.isNullOrBlank() -> placeholderOverride
+                            else -> stringResource(R.string.chat_input_hint)
+                        },
+                        style = inputTextStyle,
+                        color = hintColor,
+                    )
+                }
+                BasicTextField(
+                    state = textFieldState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { isInputFocused = it.isFocused }
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (enterToSend &&
+                                keyEvent.type == KeyEventType.KeyDown &&
+                                (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
+                                !keyEvent.isShiftPressed &&
+                                !keyEvent.isCtrlPressed &&
+                                !keyEvent.isAltPressed
+                            ) {
+                                submitDraftFromKeyboard()
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default,
+                    ),
+                    onKeyboardAction = if (enterToSend) {
+                        KeyboardActionHandler { submitDraftFromKeyboard() }
+                    } else {
+                        null
+                    },
+                    textStyle = inputTextStyle.copy(color = MiuixTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                    lineLimits = TextFieldLineLimits.MultiLine(
+                        minHeightInLines = 1,
+                        maxHeightInLines = 6,
+                    ),
+                )
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -355,100 +542,408 @@ internal fun AgentChatInputBar(
                     inputContainerTopPx = coordinates.boundsInWindow().top
                 },
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .glassPanel(
-                        backdrop = glassBackdrop,
-                        shape = inputShape,
-                        style = GlassDefaults.style(isDark),
-                        material = GlassMaterials.puredThinGlass(isDark),
-                        stroke = GlassEdgeStrokes.forTheme(
-                            isDark = isDark,
-                            light = GlassEdgeStrokes.SmallLight,
-                            dark = GlassEdgeStrokes.SmallDark,
-                        ),
-                        shadow = GlassShadows.Regular,
-                        shading = false,
-                        fallback = Modifier
-                            .squircleSurface(
-                                color = inputBg,
-                                cornerRadius = 24.dp,
-                            )
-                            .squircleBorder(
-                                width = inputBorderWidth,
-                                color = inputBorderColor,
-                                cornerRadius = 24.dp,
-                            ),
-                    )
-                    .then(
-                        if (isHoldingSpeech && glassBackdrop != null && isRuntimeShaderSupported()) {
-                            Modifier.border(inputBorderWidth, inputBorderColor, inputShape)
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
+            val containerModifier = when {
+                useLiquidGlassInput -> {
+                    Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 36.dp)
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.TopStart,
-                ) {
-                    // 占位文字与输入正文共用同一行高，首字输入时基线不跳动。
-                    val inputTextStyle = MiuixTheme.textStyles.body1.copy(
-                        lineHeight = 22.sp,
-                        lineHeightStyle = EditorialLineHeightStyle,
-                    )
-                    val character = LocalRoleplayChat.current
-                    if (textFieldState.text.isBlank()) {
-                        val hintColor by animateColorAsState(
-                            targetValue = when {
-                                isHoldingSpeech && holdCancelling -> StatusError
-                                isHoldingSpeech -> MiuixTheme.colorScheme.primary
-                                else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-                            },
-                            animationSpec = tween(durationMillis = 150),
-                            label = "input_hint_color",
+                        .glassPanel(
+                            backdrop = glassBackdrop,
+                            shape = liquidInputShape,
+                            style = GlassDefaults.style(isDark),
+                            material = GlassMaterials.puredThinGlass(isDark),
+                            stroke = GlassEdgeStrokes.forTheme(
+                                isDark = isDark,
+                                light = GlassEdgeStrokes.SmallLight,
+                                dark = GlassEdgeStrokes.SmallDark,
+                            ),
+                            shadow = GlassShadows.Float,
+                            shading = false,
                         )
-                        Text(
-                            text = when {
-                                isHoldingSpeech && holdCancelling ->
-                                    stringResource(R.string.speech_hold_release_to_cancel)
-                                isHoldingSpeech -> stringResource(R.string.voice_release_to_send)
-                                // 角色对话的占位文字跟随角色，避免“交给 Eta”打断沉浸感。
-                                character != null && isStreaming ->
-                                    stringResource(R.string.chat_character_typing, character.characterName)
-                                character != null -> stringResource(R.string.chat_character_input_hint, character.characterName)
-                                isStreaming -> stringResource(R.string.chat_eta_working)
-                                !placeholderOverride.isNullOrBlank() -> placeholderOverride
-                                else -> stringResource(R.string.chat_input_hint)
+                        .then(
+                            if (isHoldingSpeech) {
+                                Modifier.border(inputBorderWidth, inputBorderColor, liquidInputShape)
+                            } else {
+                                Modifier
                             },
-                            style = inputTextStyle,
-                            color = hintColor,
                         )
+                }
+                flatPalette != null -> {
+                    Modifier
+                        .fillMaxWidth()
+                        .flatInputContainer(
+                            palette = flatPalette,
+                            borderColor = inputBorderColor,
+                            borderWidth = inputBorderWidth,
+                            cornerRadius = flatCornerRadius,
+                            chatBackground = appearance.chatBackground,
+                            useHighlightBorder = !isHoldingSpeech,
+                        )
+                }
+                else -> {
+                    Modifier
+                        .fillMaxWidth()
+                        .glassPanel(
+                            backdrop = glassBackdrop,
+                            shape = inputShape,
+                            style = GlassDefaults.style(isDark),
+                            material = GlassMaterials.puredThinGlass(isDark),
+                            stroke = GlassEdgeStrokes.forTheme(
+                                isDark = isDark,
+                                light = GlassEdgeStrokes.SmallLight,
+                                dark = GlassEdgeStrokes.SmallDark,
+                            ),
+                            shadow = GlassShadows.Regular,
+                            shading = false,
+                            fallback = Modifier
+                                .squircleSurface(
+                                    color = inputBg,
+                                    cornerRadius = 24.dp,
+                                )
+                                .squircleBorder(
+                                    width = inputBorderWidth,
+                                    color = inputBorderColor,
+                                    cornerRadius = 24.dp,
+                                ),
+                        )
+                        .then(
+                            if (isHoldingSpeech && glassBackdrop != null && isRuntimeShaderSupported()) {
+                                Modifier.border(inputBorderWidth, inputBorderColor, inputShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                }
+            }
+
+            if (flatPalette != null) {
+                val inputClickSource = remember { MutableInteractionSource() }
+                val showStreamingSend = isStreaming && !isCompacting && canSend
+                val submitCurrentDraft: (Boolean) -> Unit = { interrupt ->
+                    if (canSend) {
+                        dictation.cancel()
+                        val submittedText = textFieldState.text.toString()
+                        textFieldState.clearText()
+                        if (interrupt) {
+                            onInterruptAndSubmit(submittedText)
+                        } else {
+                            onSubmit(submittedText)
+                        }
                     }
-                    BasicTextField(
-                        state = textFieldState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                        textStyle = inputTextStyle.copy(color = MiuixTheme.colorScheme.onSurface),
-                        cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
-                        lineLimits = TextFieldLineLimits.MultiLine(
-                            minHeightInLines = 1,
-                            maxHeightInLines = 6,
-                        ),
-                    )
+                }
+                val showPrimaryStop = isStreaming && !showStreamingSend
+                val sendCircleSize = 32.dp
+                val sendButtonColor by animateColorAsState(
+                    targetValue = when {
+                        showPrimaryStop -> flatPalette.accentBackground
+                        canSend -> flatPalette.accentBackground
+                        else -> flatPalette.disabledBackground
+                    },
+                    animationSpec = tween(durationMillis = 160),
+                    label = "flat_send_button_color",
+                )
+                val innerActionBg = when {
+                    useLiquidGlassInput -> if (isDark) {
+                        Color.White.copy(alpha = 0.11f)
+                    } else {
+                        Color.Black.copy(alpha = 0.06f)
+                    }
+                    appearance.chatBackground.type != ChatBackgroundType.NONE ->
+                        flatPalette.surfaceMuted.copy(alpha = 0.65f)
+                    else -> flatPalette.surfaceMuted
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                // 单一固定 Layout：BasicTextField 永远锚定在槽位 0，展开/收起只调整摆放位置，不搬迁组合节点、绝不掉焦点。
+                Layout(
+                    modifier = containerModifier.padding(
+                        horizontal = if (isFlatExpanded) 10.dp else 8.dp,
+                        vertical = if (isFlatExpanded) 8.dp else 6.dp,
+                    ),
+                    content = {
+                        // Slot 0: 输入框主体
+                        inputBoxContent(
+                            Modifier
+                                .clickable(
+                                    interactionSource = inputClickSource,
+                                    indication = null,
+                                ) {
+                                    focusRequester.requestFocus()
+                                    keyboard?.show()
+                                }
+                                .defaultMinSize(minHeight = if (isFlatExpanded) 36.dp else 38.dp)
+                                .padding(
+                                    horizontal = if (isFlatExpanded) 6.dp else 10.dp,
+                                    vertical = 5.dp,
+                                ),
+                        )
+
+                        // Slot 1: 左侧操作区（编辑取消 / +附件按钮 / 展开后的思考深度胶囊）
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isEditingMessage) {
+                                IconButton(
+                                    onClick = onCancelMessageEdit,
+                                    minWidth = ChatInputActionSize,
+                                    minHeight = ChatInputActionSize,
+                                ) {
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1),
+                                        contentDescription = stringResource(R.string.ui_cancel_edit_c698df),
+                                        modifier = Modifier.size(ChatInputActionIconSize),
+                                        tint = MiuixTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(innerActionBg),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AgentAttachmentPickerButton(
+                                        glassBackdrop = glassBackdrop,
+                                        inputContainerTopPx = inputContainerTopPx,
+                                        onAttachImage = onAttachImage,
+                                        onAttachFiles = onAttachFiles,
+                                        onAttachFolder = onAttachFolder,
+                                        onAttachFilePath = onAttachFilePath,
+                                    )
+                                }
+                                if (isFlatExpanded && availableReasoningEfforts.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    ThinkingEffortChip(
+                                        effort = reasoningEffort,
+                                        options = availableReasoningEfforts,
+                                        enabled = !isStreaming,
+                                        glassBackdrop = glassBackdrop,
+                                        inputContainerTopPx = inputContainerTopPx,
+                                        onEffortChange = onReasoningEffortChange,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Slot 2: 右侧操作区（上下文用量 / 语音 / 停止 / 发送）
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (showContextUsage && contextUsage.contextTokens != null) {
+                                AgentContextUsageButton(
+                                    usage = contextUsage,
+                                    onCompact = onCompactContext,
+                                    canCompact = canCompactContext && !isStreaming,
+                                    onOpenTokenUsageDashboard = onOpenTokenUsageDashboard,
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+
+                            if (!isFlatExpanded) {
+                                when {
+                                    isStreaming -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .clickable(onClick = onStop),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(flatPalette.accentBackground),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Stop,
+                                                    contentDescription = stringResource(R.string.chat_stop),
+                                                    modifier = Modifier.size(12.dp),
+                                                    tint = flatPalette.accentForeground,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    recognitionEnabled -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(innerActionBg),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            SpeechDictationButton(
+                                                controller = dictation,
+                                                enabled = !isCompacting,
+                                                holdCancelling = holdCancelling,
+                                                onHoldCancellingChange = { holdCancelling = it },
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(flatPalette.disabledBackground),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowUpward,
+                                                contentDescription = stringResource(R.string.chat_send),
+                                                modifier = Modifier.size(17.dp),
+                                                tint = flatPalette.disabledForeground,
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                if (recognitionEnabled) {
+                                    SpeechDictationButton(
+                                        controller = dictation,
+                                        enabled = !isCompacting,
+                                        holdCancelling = holdCancelling,
+                                        onHoldCancellingChange = { holdCancelling = it },
+                                    )
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                }
+
+                                AnimatedVisibility(
+                                    visible = showStreamingSend,
+                                    enter = fadeIn(tween(140)) + scaleIn(tween(160), initialScale = 0.78f) + expandHorizontally(tween(160)),
+                                    exit = fadeOut(tween(100)) + scaleOut(tween(120), targetScale = 0.78f) + shrinkHorizontally(tween(140)),
+                                ) {
+                                    IconButton(
+                                        onClick = onStop,
+                                        minWidth = ChatInputActionSize,
+                                        minHeight = ChatInputActionSize,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(SendButtonVisualSize)
+                                                .clip(CircleShape)
+                                                .background(MiuixTheme.colorScheme.surfaceContainerHigh),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Stop,
+                                                contentDescription = stringResource(R.string.chat_stop),
+                                                modifier = Modifier.size(StopIconSize),
+                                                tint = MiuixTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .combinedClickable(
+                                            enabled = isStreaming || canSend,
+                                            onClick = {
+                                                if (showPrimaryStop) {
+                                                    onStop()
+                                                } else {
+                                                    submitCurrentDraft(false)
+                                                }
+                                            },
+                                            onLongClick = if (showStreamingSend) {
+                                                {
+                                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    submitCurrentDraft(true)
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(sendCircleSize)
+                                            .clip(CircleShape)
+                                            .background(sendButtonColor),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AnimatedContent(
+                                            targetState = showPrimaryStop,
+                                            transitionSpec = {
+                                                (fadeIn(tween(130)) + scaleIn(tween(160), initialScale = 0.72f))
+                                                    .togetherWith(
+                                                        fadeOut(tween(90)) +
+                                                            scaleOut(tween(110), targetScale = 0.72f),
+                                                    )
+                                            },
+                                            label = "flat_send_stop_icon",
+                                        ) { stopIcon ->
+                                            Icon(
+                                                imageVector = if (stopIcon) {
+                                                    Icons.Rounded.Stop
+                                                } else {
+                                                    Icons.Rounded.ArrowUpward
+                                                },
+                                                contentDescription = when {
+                                                    stopIcon -> stringResource(R.string.chat_stop)
+                                                    isEditingMessage && preserveFollowingMessages -> stringResource(R.string.chat_save_message)
+                                                    else -> stringResource(R.string.chat_send)
+                                                },
+                                                modifier = Modifier.size(if (stopIcon) 12.dp else 17.dp),
+                                                tint = when {
+                                                    stopIcon -> flatPalette.accentForeground
+                                                    canSend -> flatPalette.accentForeground
+                                                    else -> flatPalette.disabledForeground
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ) { measurables, constraints ->
+                    val maxW = constraints.maxWidth
+                    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                    val leftPlaceable = measurables[1].measure(loose)
+                    val rightPlaceable = measurables[2].measure(loose)
+                    if (!isFlatExpanded) {
+                        val inputWidth = (maxW - leftPlaceable.width - rightPlaceable.width).coerceAtLeast(0)
+                        val inputPlaceable = measurables[0].measure(
+                            constraints.copy(minWidth = inputWidth, maxWidth = inputWidth, minHeight = 0),
+                        )
+                        val minCollapsedHeight = 40.dp.roundToPx()
+                        val totalH = maxOf(minCollapsedHeight, leftPlaceable.height, inputPlaceable.height, rightPlaceable.height)
+                        layout(maxW, totalH) {
+                            leftPlaceable.placeRelative(0, (totalH - leftPlaceable.height) / 2)
+                            inputPlaceable.placeRelative(leftPlaceable.width, (totalH - inputPlaceable.height) / 2)
+                            rightPlaceable.placeRelative(maxW - rightPlaceable.width, (totalH - rightPlaceable.height) / 2)
+                        }
+                    } else {
+                        val inputPlaceable = measurables[0].measure(
+                            constraints.copy(minWidth = maxW, maxWidth = maxW, minHeight = 0),
+                        )
+                        val rowGap = 4.dp.roundToPx()
+                        val bottomH = maxOf(leftPlaceable.height, rightPlaceable.height)
+                        val totalH = inputPlaceable.height + rowGap + bottomH
+                        layout(maxW, totalH) {
+                            inputPlaceable.placeRelative(0, 0)
+                            val bottomY = inputPlaceable.height + rowGap
+                            leftPlaceable.placeRelative(0, bottomY + (bottomH - leftPlaceable.height) / 2)
+                            rightPlaceable.placeRelative(maxW - rightPlaceable.width, bottomY + (bottomH - rightPlaceable.height) / 2)
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = containerModifier.padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
+                    inputBoxContent(
+                        Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 36.dp)
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         if (isEditingMessage) {
                             IconButton(
                                 onClick = onCancelMessageEdit,
@@ -494,6 +989,7 @@ internal fun AgentChatInputBar(
                                 inputContainerTopPx = inputContainerTopPx,
                                 onCompact = onCompactContext,
                                 canCompact = canCompactContext && !isStreaming,
+                                onOpenTokenUsageDashboard = onOpenTokenUsageDashboard,
                             )
                             Spacer(modifier = Modifier.width(2.dp))
                         }
@@ -626,6 +1122,7 @@ internal fun AgentChatInputBar(
                                 }
                             }
                         }
+                    }
                 }
             }
         }
@@ -665,41 +1162,52 @@ private fun ThinkingEffortChip(
         if (!interactive) showPopup = false
     }
 
+    val flatShell = LocalChatShellMode.current == ChatShellMode.FlatMinimal
+    val flatPalette = if (flatShell) rememberFlatChatPalette() else null
     val colors = MiuixTheme.colorScheme
     val isDark = colors.surface.luminance() < 0.5f
     val ink = colors.onSurface.copy(alpha = 1f)
     val contentColor by animateColorAsState(
-        targetValue = if (active) {
-            colors.primary
-        } else {
-            ink.copy(alpha = if (isDark) 0.58f else 0.54f)
+        targetValue = when {
+            flatPalette != null && active -> flatPalette.textPrimary
+            flatPalette != null -> flatPalette.textSecondary
+            active -> colors.primary
+            else -> ink.copy(alpha = if (isDark) 0.58f else 0.54f)
         },
         animationSpec = tween(durationMillis = 160),
         label = "thinking_content",
     )
     val bgColor by animateColorAsState(
-        targetValue = if (active) {
-            colors.primary.copy(alpha = if (isDark) 0.18f else 0.10f)
-        } else {
-            ink.copy(alpha = if (isDark) 0.06f else 0.038f)
+        targetValue = when {
+            flatPalette != null -> flatPalette.surfaceMuted
+            active -> colors.primary.copy(alpha = if (isDark) 0.18f else 0.10f)
+            else -> ink.copy(alpha = if (isDark) 0.06f else 0.038f)
         },
         animationSpec = tween(durationMillis = 160),
         label = "thinking_bg",
     )
     val borderColor by animateColorAsState(
-        targetValue = if (active) {
-            colors.primary.copy(alpha = if (isDark) 0.30f else 0.22f)
-        } else {
-            ink.copy(alpha = if (isDark) 0.10f else 0.065f)
+        targetValue = when {
+            flatPalette != null -> flatPalette.borderSubtle
+            active -> colors.primary.copy(alpha = if (isDark) 0.30f else 0.22f)
+            else -> ink.copy(alpha = if (isDark) 0.10f else 0.065f)
         },
         animationSpec = tween(durationMillis = 160),
         label = "thinking_border",
     )
 
-    val chipLabel = when (effort) {
-        ReasoningEffort.OFF -> stringResource(R.string.reasoning_chip_off)
-        ReasoningEffort.DEFAULT -> stringResource(R.string.reasoning_chip_default)
-        else -> effort.displayName
+    val chipLabel = if (flatShell) {
+        when (effort) {
+            ReasoningEffort.OFF -> stringResource(R.string.flat_reasoning_short_off)
+            ReasoningEffort.DEFAULT -> stringResource(R.string.reasoning_chip_default)
+            else -> "${stringResource(R.string.flat_reasoning_short_default)} · ${effort.shortLabel()}"
+        }
+    } else {
+        when (effort) {
+            ReasoningEffort.OFF -> stringResource(R.string.reasoning_chip_off)
+            ReasoningEffort.DEFAULT -> stringResource(R.string.reasoning_chip_default)
+            else -> effort.displayName
+        }
     }
     val accessibilityLabel = stringResource(R.string.chat_reasoning_effort, effort.displayName)
     val interactionSource = remember { MutableInteractionSource() }
@@ -924,3 +1432,70 @@ private fun PendingImageStrip(
 }
 
 private const val PendingImagesGroupKey = "pending_images_strip"
+
+@Composable
+private fun QuotedMessageBar(
+    quote: QuotedMessageUi,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = rememberFlatChatPalette()
+    val shape = RoundedCornerShape(16.dp)
+    val roleLabel = stringResource(
+        if (quote.role == "user") R.string.chat_quote_role_user else R.string.chat_quote_role_assistant,
+    )
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.surfaceElevated, shape)
+            .border(0.5.dp, palette.borderSubtle, shape)
+            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.5.dp)
+                .height(28.dp)
+                .clip(RoundedCornerShape(percent = 50))
+                .background(MiuixTheme.colorScheme.primary),
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = roleLabel,
+                style = MiuixTheme.textStyles.footnote2.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = MiuixTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = quote.preview,
+                style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.5.sp),
+                color = palette.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClear),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.chat_quote_clear),
+                modifier = Modifier.size(15.dp),
+                tint = palette.textSecondary,
+            )
+        }
+    }
+}

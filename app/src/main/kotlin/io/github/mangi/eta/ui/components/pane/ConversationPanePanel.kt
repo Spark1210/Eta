@@ -78,6 +78,10 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import io.github.mangi.eta.R
+import io.github.mangi.eta.ui.components.DialogActions
+import io.github.mangi.eta.ui.components.chat.shell.ChatShellMode
+import io.github.mangi.eta.ui.components.chat.shell.LocalChatShellMode
+import io.github.mangi.eta.ui.components.chat.shell.rememberFlatChatPalette
 import io.github.mangi.eta.ui.model.ConversationPaneUiState
 import io.github.mangi.eta.ui.model.ConversationSummaryUi
 import io.github.mangi.eta.ui.model.ProjectSummaryUi
@@ -86,6 +90,7 @@ import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.glass.GlassPopup
 import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
 import top.yukonga.miuix.kmp.glass.GlassPopupItem
@@ -96,7 +101,11 @@ import top.yukonga.miuix.kmp.glass.glassPress
 import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Add
+import top.yukonga.miuix.kmp.icon.symbol.Alarm
 import top.yukonga.miuix.kmp.icon.symbol.AddFolder
+import top.yukonga.miuix.kmp.icon.symbol.BookCourseSchedule
+import top.yukonga.miuix.kmp.icon.symbol.Contacts
+import top.yukonga.miuix.kmp.icon.symbol.GridView
 import top.yukonga.miuix.kmp.icon.symbol.Bookmark
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
 import top.yukonga.miuix.kmp.icon.symbol.Computer
@@ -157,7 +166,9 @@ internal fun ConversationPanePanel(
     width: Dp,
     listState: LazyListState,
     isRevealed: Boolean,
+    activeModelLabel: String? = null,
     hasPermissionAttention: Boolean,
+    hasUpdateAttention: Boolean = false,
     onSearchChange: (String) -> Unit,
     onNewConversation: () -> Unit,
     onConversationSelected: (String) -> Unit,
@@ -166,6 +177,7 @@ internal fun ConversationPanePanel(
     onConversationExport: (ConversationSummaryUi) -> Unit,
     onConversationDelete: (ConversationSummaryUi) -> Unit,
     onConversationsDelete: (List<ConversationSummaryUi>, () -> Unit) -> Unit = { _, _ -> },
+    onConversationsBatchDelete: (List<String>) -> Unit = {},
     onCreateProject: () -> Unit = {},
     onProjectNewConversation: (String) -> Unit = {},
     onProjectEdit: (String) -> Unit = {},
@@ -177,12 +189,17 @@ internal fun ConversationPanePanel(
     onConversationsMoveToProject: (List<ConversationSummaryUi>, () -> Unit) -> Unit = { _, _ -> },
     onOpenSettings: () -> Unit,
     onOpenModelProviders: () -> Unit,
+    onOpenTools: () -> Unit = {},
+    onOpenSkills: () -> Unit = {},
     onOpenScheduledTasks: () -> Unit = {},
+    onOpenCharacters: () -> Unit = {},
     onOpenPermissions: () -> Unit,
     showEdgeBorder: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     // state.conversations 已由 AgentAppState 按标题、预览与消息内容过滤。
+    val isFlatShell = LocalChatShellMode.current == ChatShellMode.FlatMinimal
+    val flatPalette = rememberFlatChatPalette()
     val query = state.searchQuery.trim()
     val isSearching = query.isNotBlank()
     val pinnedConversations = remember(state.conversations) {
@@ -201,7 +218,7 @@ internal fun ConversationPanePanel(
             .filter { it.projectId != null }
             .groupBy { requireNotNull(it.projectId) }
     }
-    val containerColor = conversationPaneContainerColor()
+    val containerColor = if (isFlatShell) flatPalette.pageBackground else conversationPaneContainerColor()
     val paneBackdrop = rememberGlassBackdrop(containerColor)
     val barInsets = rememberSaveable(saver = PaneBarInsets.Saver) { PaneBarInsets() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -237,6 +254,7 @@ internal fun ConversationPanePanel(
     }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     // 动画值仅通过 lambda 在布局/绘制阶段读取，避免进出多选期间整个 LazyColumn 逐帧重组。
     val selectionProgressState = animateFloatAsState(
         targetValue = if (selectionMode) 1f else 0f,
@@ -306,7 +324,12 @@ internal fun ConversationPanePanel(
     val requestBatchDelete: () -> Unit = {
         val targets = state.conversations.filter { it.id in selectedIds }
         if (targets.isNotEmpty()) {
-            onConversationsDelete(targets, exitSelectionMode)
+            if (isFlatShell) {
+                // Flat 壳层先弹确认框，确认后走批量删除回调（运行中会话在确认时剔除）。
+                showBatchDeleteConfirm = true
+            } else {
+                onConversationsDelete(targets, exitSelectionMode)
+            }
         }
     }
     val selectionBackState = rememberNavigationEventState(NavigationEventInfo.None)
@@ -366,12 +389,47 @@ internal fun ConversationPanePanel(
                             if (!isSearching) {
                                 // 多选期间保留快捷入口占位并柔和降权，避免 LazyColumn 首项删插引发滚动锚点跳动。
                                 item(key = "pane_shortcuts") {
-                                    PaneShortcutsSection(
-                                        enabled = !selectionMode,
-                                        selectionProgress = selectionProgressProvider,
-                                        onOpenModelProviders = onOpenModelProviders,
-                                        onOpenScheduledTasks = onOpenScheduledTasks,
-                                    )
+                                    if (isFlatShell) {
+                                        val modelSummary = activeModelLabel?.takeIf { it.isNotBlank() }
+                                            ?: stringResource(R.string.conversation_model_unconfigured)
+                                        FlatPaneNavSection(
+                                            entries = listOf(
+                                                FlatPaneNavEntry(
+                                                    icon = rememberSymbolVector(MiuixIcons.Symbol.Processor),
+                                                    title = stringResource(R.string.conversation_dock_models),
+                                                    trailing = modelSummary,
+                                                    onClick = onOpenModelProviders,
+                                                ),
+                                                FlatPaneNavEntry(
+                                                    icon = rememberSymbolVector(MiuixIcons.Symbol.Contacts),
+                                                    title = stringResource(R.string.conversation_dock_characters),
+                                                    onClick = onOpenCharacters,
+                                                ),
+                                                FlatPaneNavEntry(
+                                                    icon = rememberSymbolVector(MiuixIcons.Symbol.GridView),
+                                                    title = stringResource(R.string.route_tools),
+                                                    onClick = onOpenTools,
+                                                ),
+                                                FlatPaneNavEntry(
+                                                    icon = rememberSymbolVector(MiuixIcons.Symbol.BookCourseSchedule),
+                                                    title = stringResource(R.string.route_skills),
+                                                    onClick = onOpenSkills,
+                                                ),
+                                                FlatPaneNavEntry(
+                                                    icon = rememberSymbolVector(MiuixIcons.Symbol.Alarm),
+                                                    title = stringResource(R.string.route_scheduled_tasks),
+                                                    onClick = onOpenScheduledTasks,
+                                                ),
+                                            ),
+                                        )
+                                    } else {
+                                        PaneShortcutsSection(
+                                            enabled = !selectionMode,
+                                            selectionProgress = selectionProgressProvider,
+                                            onOpenModelProviders = onOpenModelProviders,
+                                            onOpenScheduledTasks = onOpenScheduledTasks,
+                                        )
+                                    }
                                 }
                             }
 
@@ -402,6 +460,7 @@ internal fun ConversationPanePanel(
                                             selectionProgress = selectionProgressProvider,
                                             checked = isChecked,
                                             backdrop = paneBackdrop,
+                                            isFlatShell = isFlatShell,
                                             onClick = {
                                                 if (selectionMode) {
                                                     selectedIds = if (isChecked) {
@@ -544,6 +603,7 @@ internal fun ConversationPanePanel(
                                                             selectionProgress = selectionProgressProvider,
                                                             checked = isChecked,
                                                             backdrop = paneBackdrop,
+                                                            isFlatShell = isFlatShell,
                                                             onClick = {
                                                                 if (selectionMode) {
                                                                     selectedIds = if (isChecked) {
@@ -617,6 +677,7 @@ internal fun ConversationPanePanel(
                                         selectionProgress = selectionProgressProvider,
                                         checked = isChecked,
                                         backdrop = paneBackdrop,
+                                        isFlatShell = isFlatShell,
                                         onClick = {
                                             if (selectionMode) {
                                                 selectedIds = if (isChecked) {
@@ -647,36 +708,69 @@ internal fun ConversationPanePanel(
                             }
                         }
                     }
-                    ConversationPaneTopBar(
-                        containerColor = containerColor,
-                        backdrop = paneBackdrop,
-                        onNewConversation = onNewConversation,
-                        backdropAlpha = topBlurAlphaProvider,
-                        selectionMode = selectionMode,
-                        keepBothBarsMounted = isSelectionTransitionActive,
-                        selectionProgress = selectionProgressProvider,
-                        selectedCount = selectedIds.size,
-                        allSelected = allSelected,
-                        onCancelSelection = exitSelectionMode,
-                        onToggleSelectAll = toggleSelectAll,
-                    )
-                    ConversationPaneBottomDock(
-                        query = state.searchQuery,
-                        isRevealed = isRevealed,
-                        hasPermissionAttention = hasPermissionAttention,
-                        containerColor = containerColor,
-                        backdrop = paneBackdrop,
-                        onSearchChange = onSearchChange,
-                        onOpenPermissions = onOpenPermissions,
-                        onOpenSettings = onOpenSettings,
-                        backdropAlpha = bottomBlurAlphaProvider,
-                        selectionMode = selectionMode,
-                        keepBothBarsMounted = isSelectionTransitionActive,
-                        selectionProgress = selectionProgressProvider,
-                        selectedCount = selectedIds.size,
-                        onBatchMove = requestBatchMove,
-                        onBatchDelete = requestBatchDelete,
-                    )
+                    if (isFlatShell) {
+                        val unpinnedIds = remember(state.conversations) {
+                            state.conversations.filter { !it.isPinned }.map { it.id }.toSet()
+                        }
+                        FlatPaneHeader(
+                            selectionMode = selectionMode,
+                            selectedCount = selectedIds.size,
+                            allSelected = allSelected,
+                            hasUnpinnedSelectable = unpinnedIds.isNotEmpty(),
+                            onToggleSelectAll = toggleSelectAll,
+                            onSelectUnpinned = { selectedIds = unpinnedIds },
+                            onExitSelectionMode = {
+                                selectionMode = false
+                                selectedIds = emptySet()
+                            },
+                            modifier = Modifier.background(containerColor),
+                        )
+                        FlatPaneBottomBar(
+                            query = state.searchQuery,
+                            onSearchChange = onSearchChange,
+                            hasPermissionAttention = hasPermissionAttention,
+                            hasUpdateAttention = hasUpdateAttention,
+                            onOpenPermissions = onOpenPermissions,
+                            onOpenSettings = onOpenSettings,
+                            selectionMode = selectionMode,
+                            selectedCount = selectedIds.size,
+                            onRequestBatchMove = requestBatchMove,
+                            onRequestBatchDelete = requestBatchDelete,
+                            modifier = Modifier.background(containerColor.copy(alpha = 0.96f)),
+                        )
+                    } else {
+                        ConversationPaneTopBar(
+                            containerColor = containerColor,
+                            backdrop = paneBackdrop,
+                            onNewConversation = onNewConversation,
+                            backdropAlpha = topBlurAlphaProvider,
+                            selectionMode = selectionMode,
+                            keepBothBarsMounted = isSelectionTransitionActive,
+                            selectionProgress = selectionProgressProvider,
+                            selectedCount = selectedIds.size,
+                            allSelected = allSelected,
+                            onCancelSelection = exitSelectionMode,
+                            onToggleSelectAll = toggleSelectAll,
+                        )
+                        ConversationPaneBottomDock(
+                            query = state.searchQuery,
+                            isRevealed = isRevealed,
+                            hasPermissionAttention = hasPermissionAttention,
+                            hasUpdateAttention = hasUpdateAttention,
+                            containerColor = containerColor,
+                            backdrop = paneBackdrop,
+                            onSearchChange = onSearchChange,
+                            onOpenPermissions = onOpenPermissions,
+                            onOpenSettings = onOpenSettings,
+                            backdropAlpha = bottomBlurAlphaProvider,
+                            selectionMode = selectionMode,
+                            keepBothBarsMounted = isSelectionTransitionActive,
+                            selectionProgress = selectionProgressProvider,
+                            selectedCount = selectedIds.size,
+                            onBatchMove = requestBatchMove,
+                            onBatchDelete = requestBatchDelete,
+                        )
+                    }
                 },
             ) { measurables, constraints ->
                 val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
@@ -701,7 +795,33 @@ internal fun ConversationPanePanel(
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
                         .width(0.5.dp)
-                        .background(conversationPaneEdgeBorderColor()),
+                        .background(if (isFlatShell) flatPalette.borderSubtle else conversationPaneEdgeBorderColor()),
+                )
+            }
+            val selectedConversations = state.conversations.filter { it.id in selectedIds }
+            val hasSelectedActiveRun = selectedConversations.any { it.isActiveRun }
+            GlassDialog(
+                show = showBatchDeleteConfirm && selectedIds.isNotEmpty(),
+                backdrop = currentGlassOverlayBackdrop() ?: paneBackdrop,
+                title = stringResource(R.string.conversation_batch_delete_confirm_title),
+                summary = if (hasSelectedActiveRun) {
+                    "${stringResource(R.string.conversation_batch_delete_confirm_summary, selectedIds.size)}\n${stringResource(R.string.conversation_batch_running_protected)}"
+                } else {
+                    stringResource(R.string.conversation_batch_delete_confirm_summary, selectedIds.size)
+                },
+                onDismissRequest = { showBatchDeleteConfirm = false },
+            ) {
+                DialogActions(
+                    confirmText = stringResource(R.string.conversation_batch_delete_action, selectedIds.size),
+                    destructive = true,
+                    onCancel = { showBatchDeleteConfirm = false },
+                    onConfirm = {
+                        val targets = selectedConversations.filterNot { it.isActiveRun }.map { it.id }
+                        showBatchDeleteConfirm = false
+                        selectionMode = false
+                        selectedIds = emptySet()
+                        if (targets.isNotEmpty()) onConversationsBatchDelete(targets)
+                    },
                 )
             }
         }
@@ -1255,6 +1375,7 @@ private fun ConversationHistoryRow(
     selectionProgress: () -> Float,
     checked: Boolean,
     backdrop: Backdrop?,
+    isFlatShell: Boolean = false,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
@@ -1276,8 +1397,10 @@ private fun ConversationHistoryRow(
     val isHighlighted = if (selectionMode) checked else selected
 
     // 同色相透明度过渡：避免浅色纯白块与 Color.Transparent（透明黑 #00000000）在 Oklab 插值时经由深灰/黑灰闪现。
+    val flatPalette = rememberFlatChatPalette()
     val activeColor = when {
         selectionMode -> colors.primary.copy(alpha = if (isDark) 0.16f else 0.09f)
+        isFlatShell -> flatPalette.surfaceMuted
         isDark -> Color.White.copy(alpha = 0.09f)
         else -> conversationPaneCardColor()
     }
@@ -1307,8 +1430,8 @@ private fun ConversationHistoryRow(
         cornerRadius = ConversationPanelMetrics.RowCornerRadius,
     )
 
-    val titleColor = colors.onSurface
-    val summaryColor = colors.onSurfaceVariantSummary
+    val titleColor = if (isFlatShell) flatPalette.textPrimary else colors.onSurface
+    val summaryColor = if (isFlatShell) flatPalette.textSecondary else colors.onSurfaceVariantSummary
     val accentColor = colors.primary
     val avatarBorderColor = if (isDark) {
         Color.White.copy(alpha = 0.14f)

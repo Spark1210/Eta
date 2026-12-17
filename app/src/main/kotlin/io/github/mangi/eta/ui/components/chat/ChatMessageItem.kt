@@ -1,6 +1,11 @@
 package io.github.mangi.eta.ui.components.chat
 
+import android.content.ContentUris
+import android.content.Context
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.provider.MediaStore
 import android.util.Base64
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
@@ -26,7 +31,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,18 +45,30 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.rememberSelectionState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
@@ -69,6 +85,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
@@ -80,16 +97,26 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.device.BoundedRootCommandExecutor
+import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.agent.imagegen.ImageGenToolCatalog
 import io.github.mangi.eta.agent.model.AgentFileReferencePromptCodec
 import io.github.mangi.eta.agent.overlay.toolDisplayName
 import io.github.mangi.eta.ui.layout.rememberIsWideScreen
+import io.github.mangi.eta.agent.question.AgentUserQuestionToolCatalog
+import io.github.mangi.eta.agent.question.FormattedUserQuestionReply
+import io.github.mangi.eta.agent.question.UserQuestionPromptSpec
+import io.github.mangi.eta.core.AndroidAgentLogger
+import io.github.mangi.eta.ui.app.LocalAppearanceSettings
+import io.github.mangi.eta.ui.components.chat.shell.resolveChatMessageCardBorder
+import io.github.mangi.eta.ui.components.chat.shell.resolveChatMessageCardSurface
 import io.github.mangi.eta.ui.markdown.EditorialLineHeightStyle
 import io.github.mangi.eta.ui.markdown.MarkdownTone
 import io.github.mangi.eta.ui.markdown.StaticMarkdown
 import io.github.mangi.eta.ui.markdown.StreamingMarkdown
 import io.github.mangi.eta.ui.markdown.StreamingMarkdownState
 import io.github.mangi.eta.ui.markdown.THINKING_LINE_HEIGHT_SP
+import io.github.mangi.eta.ui.markdown.rich.LocalMarkdownMessageId
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
 import io.github.mangi.eta.ui.model.AgentMessageUi
 import io.github.mangi.eta.ui.model.RunTraceMessageUi
@@ -106,9 +133,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.RichTooltip
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TooltipAnchorPosition
 import top.yukonga.miuix.kmp.basic.TooltipBox
 import top.yukonga.miuix.kmp.basic.TooltipDefaults
 import top.yukonga.miuix.kmp.basic.rememberTooltipState
@@ -139,6 +164,12 @@ private val chatImageBitmapCache = object : LruCache<String, ImageBitmap>(48 * 1
         (value.width * value.height * 4).coerceAtLeast(1)
 }
 
+internal sealed interface ChatImageLoadState {
+    data object Loading : ChatImageLoadState
+    data class Loaded(val bitmap: ImageBitmap) : ChatImageLoadState
+    data object Failed : ChatImageLoadState
+}
+
 @Composable
 internal fun rememberDataUrlBitmap(dataUrl: String): ImageBitmap? =
     rememberChatImageBitmap(source = dataUrl, maxDimensionPx = 1600)
@@ -146,34 +177,85 @@ internal fun rememberDataUrlBitmap(dataUrl: String): ImageBitmap? =
 /**
  * 统一聊天图片解码器：
  * - `data:image/...;base64,...` 同步命中/写入 LRU 缓存，保持现有用户预览图零首帧闪烁；
- * - 本地原图文件（含 AI 生图 1K~4K 高清图）在 IO 线程按 [maxDimensionPx] 采样解码，避免主线程卡顿与 OOM。
+ * - 本地原图文件（含 AI 生图 1K~4K 高清图）与网络图片在 IO 线程按 [maxDimensionPx] 采样解码，避免主线程卡顿与 OOM。
  */
 @Composable
 internal fun rememberChatImageBitmap(
     source: String,
     maxDimensionPx: Int = 1600,
-): ImageBitmap? {
-    val cacheKey = remember(source, maxDimensionPx) { "$maxDimensionPx|$source" }
-    val cached = remember(cacheKey) {
-        chatImageBitmapCache.get(cacheKey)
-            ?: if (source.startsWith("data:", ignoreCase = true)) {
-                decodeDataUrlBitmap(source)?.also { chatImageBitmapCache.put(cacheKey, it) }
-            } else {
-                null
+    referer: String? = null,
+    fallbackUrl: String? = null,
+): ImageBitmap? =
+    (rememberChatImageState(
+        source = source,
+        maxDimensionPx = maxDimensionPx,
+        referer = referer,
+        fallbackUrl = fallbackUrl,
+    ) as? ChatImageLoadState.Loaded)?.bitmap
+
+@Composable
+internal fun rememberChatImageState(
+    source: String,
+    maxDimensionPx: Int = 1600,
+    retryNonce: Int = 0,
+    referer: String? = null,
+    fallbackUrl: String? = null,
+): ChatImageLoadState {
+    val cacheKey = remember(source, maxDimensionPx, referer, fallbackUrl) {
+        "$maxDimensionPx|$source|${referer.orEmpty()}|${fallbackUrl.orEmpty()}"
+    }
+    val initialState = remember(cacheKey, retryNonce) {
+        if (source.isBlank()) {
+            ChatImageLoadState.Failed
+        } else if (retryNonce == 0) {
+            val cached = chatImageBitmapCache.get(cacheKey)
+                ?: if (source.startsWith("data:", ignoreCase = true)) {
+                    decodeDataUrlBitmap(source)?.also { chatImageBitmapCache.put(cacheKey, it) }
+                } else {
+                    null
+                }
+            when {
+                cached != null -> ChatImageLoadState.Loaded(cached)
+                source.startsWith("data:", ignoreCase = true) -> ChatImageLoadState.Failed
+                else -> ChatImageLoadState.Loading
             }
-    }
-    var asyncBitmap by remember(cacheKey) { mutableStateOf(cached) }
-    LaunchedEffect(cacheKey) {
-        if (asyncBitmap != null || source.isBlank() || source.startsWith("data:", ignoreCase = true)) return@LaunchedEffect
-        val decoded = withContext(Dispatchers.IO) {
-            decodeLocalFileBitmap(source, maxDimensionPx)
+        } else {
+            if (source.startsWith("data:", ignoreCase = true)) {
+                decodeDataUrlBitmap(source)?.let {
+                    chatImageBitmapCache.put(cacheKey, it)
+                    ChatImageLoadState.Loaded(it)
+                } ?: ChatImageLoadState.Failed
+            } else {
+                ChatImageLoadState.Loading
+            }
         }
-        if (decoded != null) {
+    }
+    var state by remember(cacheKey, retryNonce) { mutableStateOf(initialState) }
+    val appContext = LocalContext.current.applicationContext
+    LaunchedEffect(cacheKey, retryNonce) {
+        if (state !is ChatImageLoadState.Loading) return@LaunchedEffect
+        val decoded = if (ChatNetworkImageLoader.isHttpUrl(source)) {
+            ChatNetworkImageLoader.loadBitmap(
+                context = appContext,
+                url = source,
+                maxDimensionPx = maxDimensionPx,
+                forceRefresh = retryNonce > 0,
+                referer = referer,
+                fallbackUrl = fallbackUrl,
+            )
+        } else {
+            withContext(Dispatchers.IO) {
+                decodeLocalFileBitmap(appContext, source, maxDimensionPx)
+            }
+        }
+        state = if (decoded != null) {
             chatImageBitmapCache.put(cacheKey, decoded)
-            asyncBitmap = decoded
+            ChatImageLoadState.Loaded(decoded)
+        } else {
+            ChatImageLoadState.Failed
         }
     }
-    return asyncBitmap
+    return state
 }
 
 internal fun decodeDataUrlBitmap(dataUrl: String): ImageBitmap? {
@@ -185,26 +267,104 @@ internal fun decodeDataUrlBitmap(dataUrl: String): ImageBitmap? {
     }.getOrNull()
 }
 
-private fun decodeLocalFileBitmap(source: String, maxDimensionPx: Int): ImageBitmap? {
-    val file = File(source.removePrefix("file://").trim())
-    if (!file.isFile) return null
-    return runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        val w = bounds.outWidth
-        val h = bounds.outHeight
-        if (w <= 0 || h <= 0) return null
-        var sample = 1
-        val limit = maxDimensionPx.coerceAtLeast(256)
-        while ((w / sample) > limit || (h / sample) > limit) {
-            sample *= 2
-        }
-        BitmapFactory.decodeFile(
-            file.absolutePath,
-            BitmapFactory.Options().apply { inSampleSize = sample },
-        )?.asImageBitmap()
-    }.getOrNull()
+private fun decodeLocalFileBitmap(
+    context: Context,
+    source: String,
+    maxDimensionPx: Int,
+): ImageBitmap? {
+    val trimmed = source.trim()
+    if (trimmed.isEmpty()) return null
+    val limit = maxDimensionPx.coerceAtLeast(256)
+
+    if (trimmed.startsWith("content://", ignoreCase = true)) {
+        return decodeContentUriBitmap(context, Uri.parse(trimmed), limit)
+    }
+
+    val cleanPath = trimmed.removePrefix("file://").trim()
+    val file = File(cleanPath)
+    if (file.isFile && file.canRead()) {
+        ChatNetworkImageLoader.decodeSampledFile(file, limit)?.let { return it }
+    }
+
+    // 若缺少直接文件系统读取权限，尝试通过 MediaStore 按 _data 路径查询并解码
+    decodeViaMediaStorePath(context, cleanPath, limit)?.let { return it }
+
+    // 若已授予 Root，将外部可读小图安全复制到 App 私有缓存再解码
+    if (RootAccess.isGranted && cleanPath.startsWith("/")) {
+        decodeViaRootCachedCopy(context, cleanPath, limit)?.let { return it }
+    }
+    return null
 }
+
+private fun decodeContentUriBitmap(context: Context, uri: Uri, maxDimensionPx: Int): ImageBitmap? =
+    runCatching {
+        val source = ImageDecoder.createSource(context.contentResolver, uri)
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val w = info.size.width
+            val h = info.size.height
+            if (w > maxDimensionPx || h > maxDimensionPx) {
+                val scale = minOf(
+                    maxDimensionPx.toFloat() / w.coerceAtLeast(1),
+                    maxDimensionPx.toFloat() / h.coerceAtLeast(1),
+                )
+                decoder.setTargetSize(
+                    (w * scale).toInt().coerceAtLeast(1),
+                    (h * scale).toInt().coerceAtLeast(1),
+                )
+            }
+        }.asImageBitmap()
+    }.getOrNull()
+
+private fun decodeViaMediaStorePath(
+    context: Context,
+    path: String,
+    maxDimensionPx: Int,
+): ImageBitmap? = runCatching {
+    val projection = arrayOf(MediaStore.Images.Media._ID)
+    val selection = "${MediaStore.Images.Media.DATA} = ?"
+    context.contentResolver.query(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        projection,
+        selection,
+        arrayOf(path),
+        null,
+    )?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val id = cursor.getLong(0)
+            val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+            return@runCatching decodeContentUriBitmap(context, uri, maxDimensionPx)
+        }
+    }
+    null
+}.getOrNull()
+
+private fun decodeViaRootCachedCopy(
+    context: Context,
+    path: String,
+    maxDimensionPx: Int,
+): ImageBitmap? = runCatching {
+    val cacheDir = File(context.cacheDir, "chat_local_images").apply { mkdirs() }
+    val cachedFile = File(cacheDir, ChatNetworkImageLoader.sha256Hex(path))
+    if (cachedFile.isFile && cachedFile.length() > 0L) {
+        ChatNetworkImageLoader.decodeSampledFile(cachedFile, maxDimensionPx)?.let { return@runCatching it }
+        cachedFile.delete()
+    }
+    val quotedPath = "'" + path.replace("'", "'\"'\"'") + "'"
+    val quotedOut = "'" + cachedFile.absolutePath.replace("'", "'\"'\"'") + "'"
+    val result = BoundedRootCommandExecutor(AndroidAgentLogger).use { exec ->
+        exec.execute(
+            "test -f $quotedPath && size=$(stat -c %s $quotedPath 2>/dev/null || wc -c < $quotedPath) && " +
+                "[ \"\${size:-0}\" -gt 0 ] && [ \"\${size:-0}\" -le 16777216 ] && cp $quotedPath $quotedOut && chmod 644 $quotedOut",
+            timeoutMillis = 4_000L,
+        )
+    }
+    if (!result.ok || !cachedFile.isFile) {
+        cachedFile.delete()
+        return@runCatching null
+    }
+    ChatNetworkImageLoader.decodeSampledFile(cachedFile, maxDimensionPx)
+}.getOrNull()
 
 /**
  * 等待首个文本片段时的轻量反馈。
@@ -271,6 +431,7 @@ internal fun ChatMessageItem(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     assistantOverlay: Boolean = false,
+    mergeTopWithWorkProcess: Boolean = false,
     retainedStreamingState: StreamingMarkdownState? = null,
     showCopyAction: Boolean = true,
     showMessageActions: Boolean = false,
@@ -283,21 +444,33 @@ internal fun ChatMessageItem(
     onBranchMessage: (String) -> Unit = {},
     onSelectReplyCandidate: (String, Int) -> Unit = { _, _ -> },
     onEditGeneratedImage: ((String) -> Unit)? = null,
+    onSubmitUserQuestionReply: ((UserQuestionPromptSpec, FormattedUserQuestionReply) -> Unit)? = null,
+    answeredQuestionMessageIds: Set<String> = emptySet(),
+    onOpenMessageMenu: ((AgentChatMessageUi) -> Unit)? = null,
+    onQuoteSelectedText: ((String, String, String) -> Unit)? = null,
 ) {
     when (message) {
         is UserMessageUi -> UserMessageBubble(
             message = message,
             assistantOverlay = assistantOverlay,
-            actionsEnabled = messageActionsEnabled,
             isEditing = isEditing,
-            onEdit = { onEditMessage(message.id) },
-            onDelete = { onDeleteMessage(message.id) },
+            onOpenMenu = if (!assistantOverlay && onOpenMessageMenu != null) {
+                { onOpenMessageMenu(message) }
+            } else {
+                null
+            },
+            onQuoteText = if (!assistantOverlay && onQuoteSelectedText != null) {
+                { selected -> onQuoteSelectedText(message.id, "user", selected) }
+            } else {
+                null
+            },
             modifier = modifier,
         )
         is AgentMessageUi -> AgentMessageBlock(
             message = message,
             allowSpeech = true,
             assistantOverlay = assistantOverlay,
+            mergeTopWithWorkProcess = mergeTopWithWorkProcess,
             retainedStreamingState = retainedStreamingState,
             showCopyAction = showCopyAction,
             showMessageActions = showMessageActions,
@@ -308,6 +481,16 @@ internal fun ChatMessageItem(
             onRegenerate = { onRegenerateMessage(message.id) },
             onEdit = { onEditMessage(message.id) },
             onSelectCandidate = { onSelectReplyCandidate(message.id, it) },
+            onOpenMenu = if (!assistantOverlay && onOpenMessageMenu != null) {
+                { onOpenMessageMenu(message) }
+            } else {
+                null
+            },
+            onQuoteText = if (!assistantOverlay && onQuoteSelectedText != null) {
+                { selected -> onQuoteSelectedText(message.id, "assistant", selected) }
+            } else {
+                null
+            },
             modifier = modifier,
         )
         is SystemNoticeMessageUi -> if (message.code == SystemNoticeCode.ContextCompaction) {
@@ -355,15 +538,20 @@ internal fun ChatMessageItem(
             compact = compact,
         )
         is RunTraceMessageUi -> RunTraceRow(message = message, onClick = onRunTraceClick, modifier = modifier)
-        is ToolActivityMessageUi -> if (message.toolName == ImageGenToolCatalog.TOOL_NAME) {
-            GeneratedImageMessageCard(
+        is ToolActivityMessageUi -> when (message.toolName) {
+            ImageGenToolCatalog.TOOL_NAME -> GeneratedImageMessageCard(
                 message = message,
                 assistantOverlay = assistantOverlay,
                 onEditImage = onEditGeneratedImage,
                 modifier = modifier,
             )
-        } else {
-            ToolActivityInline(
+            AgentUserQuestionToolCatalog.TOOL_NAME -> UserQuestionMessageCard(
+                message = message,
+                answeredLaterInChat = message.id in answeredQuestionMessageIds,
+                onSubmitReply = { spec, reply -> onSubmitUserQuestionReply?.invoke(spec, reply) },
+                modifier = modifier,
+            )
+            else -> ToolActivityInline(
                 message = message,
                 onOpenBrowser = onOpenBrowser,
                 showBrowserShortcut = showBrowserShortcut,
@@ -378,39 +566,82 @@ internal fun ChatMessageItem(
 
 // ── 用户消息：轻盈美观气泡 ──────────────────────────────────────────────
 
+private object EtaQuoteSelectionMenuKey
+private object EtaMoreSelectionMenuKey
+
+@Composable
+private fun MessageSelectableText(
+    fallbackContent: String,
+    onQuoteText: ((String) -> Unit)?,
+    onOpenMenu: (() -> Unit)?,
+    content: @Composable () -> Unit,
+) {
+    if (onQuoteText == null && onOpenMenu == null) {
+        SelectionContainer { content() }
+        return
+    }
+    val selectionState = rememberSelectionState()
+    val quoteLabel = stringResource(R.string.chat_action_quote_follow_up)
+    val moreLabel = stringResource(R.string.chat_action_more)
+    Box(
+        modifier = Modifier.appendTextContextMenuComponents {
+            if (onQuoteText != null) {
+                item(key = EtaQuoteSelectionMenuKey, label = quoteLabel) {
+                    val selected = selectionState.selectedTexts
+                        .joinToString("\n") { it.text }
+                        .trim()
+                        .ifBlank { fallbackContent }
+                    close()
+                    selectionState.clear()
+                    if (selected.isNotBlank()) {
+                        onQuoteText(selected)
+                    }
+                }
+            }
+            if (onOpenMenu != null) {
+                item(key = EtaMoreSelectionMenuKey, label = moreLabel) {
+                    close()
+                    selectionState.clear()
+                    onOpenMenu()
+                }
+            }
+        },
+    ) {
+        SelectionContainer(state = selectionState) {
+            content()
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun UserMessageBubble(
     message: UserMessageUi,
     assistantOverlay: Boolean,
-    actionsEnabled: Boolean,
     isEditing: Boolean,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
+    onOpenMenu: (() -> Unit)?,
+    onQuoteText: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    @Suppress("DEPRECATION")
-    val clipboardManager = LocalClipboardManager.current
-    val tooltipState = rememberTooltipState(isPersistent = true)
     val haptic = LocalHapticFeedback.current
-    LaunchedEffect(actionsEnabled) {
-        if (!actionsEnabled) {
-            tooltipState.dismiss()
-        }
-    }
-    LaunchedEffect(tooltipState) {
-        snapshotFlow { tooltipState.isVisible }.collect { visible ->
-            if (visible) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        }
-    }
     val visiblePrompt = remember(message.content) {
         AgentFileReferencePromptCodec.parse(message.content)
+    }
+    val showTimestamp = !assistantOverlay && LocalAppearanceSettings.current.showMessageTimestamp
+    val timestampText = remember(message.createdAt, showTimestamp) {
+        if (showTimestamp && message.createdAt > 0L) formatMessageTimestamp(message.createdAt) else ""
+    }
+    val editedText = stringResource(R.string.ui_edited_c36776)
+    val bubbleFooterText = when {
+        timestampText.isNotEmpty() && message.isEdited -> "$timestampText · $editedText"
+        timestampText.isNotEmpty() -> timestampText
+        message.isEdited -> editedText
+        else -> ""
     }
     val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
     val overlayBubbleColor = if (isDark) Color(0xFF37393D) else Color(0xFFE5E7EA)
     val imagePreviewer = LocalChatImagePreviewer.current
     val hasTextBubble = visiblePrompt.references.isNotEmpty() || visiblePrompt.request.isNotBlank()
-    val canCopy = message.content.isNotBlank()
     val bubbleContent: @Composable () -> Unit = {
         if (visiblePrompt.references.isNotEmpty()) {
             SentFileReferenceFlow(
@@ -421,7 +652,11 @@ private fun UserMessageBubble(
             )
         }
         if (visiblePrompt.request.isNotBlank()) {
-            SelectionContainer {
+            MessageSelectableText(
+                fallbackContent = visiblePrompt.request,
+                onQuoteText = if (assistantOverlay) null else onQuoteText,
+                onOpenMenu = if (assistantOverlay) null else onOpenMenu,
+            ) {
                 Text(
                     text = visiblePrompt.request,
                     style = MiuixTheme.textStyles.body1.copy(
@@ -432,11 +667,11 @@ private fun UserMessageBubble(
                 )
             }
         }
-        if (message.isEdited) {
+        if (bubbleFooterText.isNotEmpty()) {
             Text(
-                text = stringResource(R.string.ui_edited_c36776),
-                style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                text = bubbleFooterText,
+                style = MiuixTheme.textStyles.footnote2.copy(fontSize = 11.sp),
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.72f),
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
@@ -453,102 +688,83 @@ private fun UserMessageBubble(
             ),
         horizontalArrangement = Arrangement.End,
     ) {
-        TooltipBox(
-            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
-                positioning = TooltipAnchorPosition.Below,
-            ),
-            tooltip = {
-                RichTooltip(insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        if (canCopy) {
-                            MessageTooltipAction(
-                                icon = MiuixIcons.Symbol.Copy,
-                                label = stringResource(R.string.ui_copy_4edd1d),
-                                onClick = {
-                                    @Suppress("DEPRECATION")
-                                    clipboardManager.setText(AnnotatedString(message.content))
-                                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                                    tooltipState.dismiss()
-                                },
-                            )
-                        }
-                        MessageTooltipAction(
-                            icon = MiuixIcons.Symbol.Edit,
-                            label = stringResource(R.string.ui_edit_a7f814),
-                            onClick = {
-                                tooltipState.dismiss()
-                                onEdit()
-                            },
-                        )
-                        MessageTooltipAction(
-                            icon = MiuixIcons.Symbol.Delete,
-                            label = stringResource(R.string.ui_delete_3755f5),
-                            onClick = {
-                                tooltipState.dismiss()
-                                onDelete()
-                            },
-                        )
-                    }
-                }
-            },
-            state = tooltipState,
-            focusable = true,
-            enableUserInput = actionsEnabled,
+        val longPressModifier = if (!assistantOverlay && onOpenMenu != null) {
+            Modifier.combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onOpenMenu()
+                },
+            )
+        } else {
+            Modifier
+        }
+        Column(
+            modifier = longPressModifier,
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (message.images.isNotEmpty()) {
-                    UserMessageImages(
-                        messageId = message.id,
-                        images = message.images,
-                        assistantOverlay = assistantOverlay,
-                        highlightBorder = isEditing && !hasTextBubble,
-                        highlightColor = MiuixTheme.colorScheme.primary,
-                        previewer = imagePreviewer.takeUnless { assistantOverlay },
-                    )
+            if (message.images.isNotEmpty()) {
+                UserMessageImages(
+                    messageId = message.id,
+                    images = message.images,
+                    assistantOverlay = assistantOverlay,
+                    highlightBorder = isEditing && !hasTextBubble,
+                    highlightColor = MiuixTheme.colorScheme.primary,
+                    previewer = imagePreviewer.takeUnless { assistantOverlay },
+                )
+            }
+            if (hasTextBubble) {
+                val bubbleShape = if (assistantOverlay) OverlayUserBubbleShape else UserBubbleShape
+                val chatBg = LocalAppearanceSettings.current.chatBackground
+                val isDarkSurface = MiuixTheme.colorScheme.surface.luminance() < 0.5f
+                val bgCardSurface = if (assistantOverlay) null else resolveChatMessageCardSurface(chatBg, isDarkSurface)
+                val bgColor = when {
+                    assistantOverlay -> overlayBubbleColor
+                    bgCardSurface != null -> if (isDarkSurface) Color(0xFF282B33).copy(alpha = bgCardSurface.alpha) else Color(0xFFF0F2F6).copy(alpha = bgCardSurface.alpha)
+                    else -> MiuixTheme.colorScheme.surfaceContainerHigh
                 }
-                if (hasTextBubble) {
-                    val bubbleShape = if (assistantOverlay) OverlayUserBubbleShape else UserBubbleShape
-                    val maxBubbleWidth = if (assistantOverlay) 248.dp else if (rememberIsWideScreen()) 520.dp else 316.dp
-                    Column(
-                        modifier = Modifier
-                            .widthIn(max = maxBubbleWidth)
-                            .clip(bubbleShape)
-                            .background(
-                                color = if (assistantOverlay) {
-                                    overlayBubbleColor
-                                } else {
-                                    MiuixTheme.colorScheme.surfaceContainerHigh
-                                },
-                                shape = bubbleShape,
-                            )
-                            .then(
-                                if (isEditing) {
-                                    Modifier.border(
-                                        width = 1.dp,
-                                        color = MiuixTheme.colorScheme.primary,
-                                        shape = bubbleShape,
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .padding(
-                                horizontal = if (assistantOverlay) 14.dp else 16.dp,
-                                vertical = if (assistantOverlay) 9.dp else 10.5.dp,
-                            ),
-                    ) {
-                        bubbleContent()
-                    }
-                } else if (message.isEdited) {
-                    Text(
-                        text = stringResource(R.string.ui_edited_c36776),
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
+                val maxBubbleWidth = if (assistantOverlay) 248.dp else if (rememberIsWideScreen()) 520.dp else 316.dp
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = maxBubbleWidth)
+                        .clip(bubbleShape)
+                        .background(
+                            color = bgColor,
+                            shape = bubbleShape,
+                        )
+                        .then(
+                            if (isEditing) {
+                                Modifier.border(
+                                    width = 1.dp,
+                                    color = MiuixTheme.colorScheme.primary,
+                                    shape = bubbleShape,
+                                )
+                            } else if (bgCardSurface != null) {
+                                Modifier.border(
+                                    width = 0.5.dp,
+                                    color = resolveChatMessageCardBorder(chatBg, isDarkSurface),
+                                    shape = bubbleShape,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(
+                            horizontal = if (assistantOverlay) 14.dp else 16.dp,
+                            vertical = if (assistantOverlay) 9.dp else 10.5.dp,
+                        ),
+                ) {
+                    bubbleContent()
                 }
+            } else if (bubbleFooterText.isNotEmpty()) {
+                Text(
+                    text = bubbleFooterText,
+                    style = MiuixTheme.textStyles.footnote2.copy(fontSize = 11.sp),
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.72f),
+                )
             }
         }
     }
@@ -745,34 +961,6 @@ private fun UserMessageImageCard(
     }
 }
 
-@Composable
-private fun MessageTooltipAction(
-    icon: VariableSymbol,
-    label: String,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(
-            painter = rememberSymbolPainter(icon),
-            // 下方文字已经命名该操作，图标不再重复朗读。
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = MiuixTheme.colorScheme.onSurface,
-        )
-        Text(
-            text = label,
-            style = MiuixTheme.textStyles.body2,
-            color = MiuixTheme.colorScheme.onSurface,
-        )
-    }
-}
-
 // ── Agent 结果 ───────────────────────────────────────────────────────
 
 @Composable
@@ -780,6 +968,7 @@ private fun AgentMessageBlock(
     message: AgentMessageUi,
     allowSpeech: Boolean = false,
     assistantOverlay: Boolean = false,
+    mergeTopWithWorkProcess: Boolean = false,
     retainedStreamingState: StreamingMarkdownState?,
     showCopyAction: Boolean,
     showMessageActions: Boolean,
@@ -792,6 +981,8 @@ private fun AgentMessageBlock(
     onRegenerate: () -> Unit,
     onEdit: () -> Unit = {},
     onSelectCandidate: (Int) -> Unit = {},
+    onOpenMenu: (() -> Unit)? = null,
+    onQuoteText: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     @Suppress("DEPRECATION")
@@ -827,15 +1018,79 @@ private fun AgentMessageBlock(
         }
     }
 
+    val appearance = LocalAppearanceSettings.current
+    val showTimestamp = !assistantOverlay && appearance.showMessageTimestamp
+    val timestampText = remember(message.createdAt, showTimestamp, message.isStreaming) {
+        if (showTimestamp && !message.isStreaming && message.createdAt > 0L) {
+            formatMessageTimestamp(message.createdAt)
+        } else {
+            ""
+        }
+    }
+    val chatBg = appearance.chatBackground
+    val isDark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
+    val cardSurface = if (assistantOverlay) null else resolveChatMessageCardSurface(chatBg, isDark)
+    val cardBorder = if (assistantOverlay) Color.Transparent else resolveChatMessageCardBorder(chatBg, isDark)
+    val borderPath = remember { androidx.compose.ui.graphics.Path() }
+    val blockModifier = when {
+        cardSurface != null && mergeTopWithWorkProcess -> {
+            val bottomJoinedShape = RoundedCornerShape(
+                topStart = 0.dp,
+                topEnd = 0.dp,
+                bottomStart = 18.dp,
+                bottomEnd = 18.dp,
+            )
+            modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 14.dp, top = 0.dp, bottom = 4.dp)
+                .clip(bottomJoinedShape)
+                .background(cardSurface, bottomJoinedShape)
+                .drawBehind {
+                    val r = 18.dp.toPx()
+                    val stroke = 0.5.dp.toPx()
+                    if (cardBorder.alpha > 0f) {
+                        borderPath.rewind()
+                        borderPath.apply {
+                            moveTo(0f, 0f)
+                            lineTo(0f, size.height - r)
+                            quadraticTo(0f, size.height, r, size.height)
+                            lineTo(size.width - r, size.height)
+                            quadraticTo(size.width, size.height, size.width, size.height - r)
+                            lineTo(size.width, 0f)
+                        }
+                        drawPath(
+                            borderPath,
+                            color = cardBorder,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+                        )
+                    }
+                }
+                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp)
+        }
+        cardSurface != null -> {
+            val cardShape = RoundedCornerShape(18.dp)
+            modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp)
+                .clip(cardShape)
+                .background(cardSurface, cardShape)
+                .border(0.5.dp, cardBorder, cardShape)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        }
+        else -> {
+            modifier
+                .fillMaxWidth()
+                .padding(
+                    start = if (assistantOverlay) 16.dp else 20.dp,
+                    end = if (assistantOverlay) 16.dp else 20.dp,
+                    top = 4.dp,
+                    bottom = 6.dp,
+                )
+        }
+    }
+
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(
-                start = if (assistantOverlay) 16.dp else 20.dp,
-                end = if (assistantOverlay) 16.dp else 20.dp,
-                top = 4.dp,
-                bottom = 6.dp,
-            ),
+        modifier = blockModifier,
     ) {
         when {
             message.content.isBlank() && message.isStreaming -> {
@@ -844,27 +1099,39 @@ private fun AgentMessageBlock(
                 )
             }
             streamingState != null && !revealComplete -> {
-                StreamingMarkdown(
-                    state = streamingState,
-                    content = message.content,
-                    isStreaming = message.isStreaming,
-                    tone = MarkdownTone.Answer,
-                    onRevealCompleteChange = { streamingRevealComplete = it },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            message.renderMarkdown -> {
-                SelectionContainer {
-                    StaticMarkdown(
+                CompositionLocalProvider(LocalMarkdownMessageId provides message.id) {
+                    StreamingMarkdown(
+                        state = streamingState,
                         content = message.content,
+                        isStreaming = message.isStreaming,
                         tone = MarkdownTone.Answer,
-                        parsed = completedDocument,
+                        onRevealCompleteChange = { streamingRevealComplete = it },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
+            message.renderMarkdown -> {
+                CompositionLocalProvider(LocalMarkdownMessageId provides message.id) {
+                    MessageSelectableText(
+                        fallbackContent = message.content,
+                        onQuoteText = if (assistantOverlay || message.isStreaming) null else onQuoteText,
+                        onOpenMenu = if (assistantOverlay || message.isStreaming) null else onOpenMenu,
+                    ) {
+                        StaticMarkdown(
+                            content = message.content,
+                            tone = MarkdownTone.Answer,
+                            parsed = completedDocument,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
             message.content.isNotBlank() -> {
-                SelectionContainer {
+                MessageSelectableText(
+                    fallbackContent = message.content,
+                    onQuoteText = if (assistantOverlay || message.isStreaming) null else onQuoteText,
+                    onOpenMenu = if (assistantOverlay || message.isStreaming) null else onOpenMenu,
+                ) {
                     Text(
                         text = message.content,
                         style = MiuixTheme.textStyles.body1.copy(
@@ -969,17 +1236,42 @@ private fun AgentMessageBlock(
                             modifier = Modifier.padding(start = 4.dp),
                         )
                     }
-                    if (message.characterEditable && message.candidateCount > 1) {
-                        Spacer(Modifier.weight(1f))
-                        CandidateSwitcher(
-                            selected = message.selectedCandidate,
-                            count = message.candidateCount,
-                            enabled = messageActionsEnabled,
-                            onSelect = onSelectCandidate,
-                        )
-                    }
+                }
+                if (!assistantOverlay && onOpenMenu != null) {
+                    AnswerActionButton(
+                        icon = Icons.Rounded.MoreHoriz,
+                        contentDescription = stringResource(R.string.chat_action_more),
+                        onClick = onOpenMenu,
+                    )
+                }
+                if (timestampText.isNotEmpty()) {
+                    Text(
+                        text = timestampText,
+                        style = MiuixTheme.textStyles.footnote2.copy(fontSize = 11.sp),
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.65f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+                if (showMessageActions && message.characterEditable && message.candidateCount > 1) {
+                    Spacer(Modifier.weight(1f))
+                    CandidateSwitcher(
+                        selected = message.selectedCandidate,
+                        count = message.candidateCount,
+                        enabled = messageActionsEnabled,
+                        onSelect = onSelectCandidate,
+                    )
                 }
             }
+        }
+        if (timestampText.isNotEmpty() && !(showCopyAction && !message.isStreaming && message.content.isNotBlank() && revealComplete)) {
+            Text(
+                text = timestampText,
+                style = MiuixTheme.textStyles.footnote2.copy(fontSize = 11.sp),
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.65f),
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
     }
 }

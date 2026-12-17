@@ -12,11 +12,9 @@ import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.util.Base64
-import android.util.DisplayMetrics
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.CookieManager
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
@@ -144,6 +142,10 @@ internal class AgentBrowserSession(
     @Volatile
     private var userControlActive: Boolean = false
 
+    /** Flat 的 desktop_mode 兼容开关，与上游 [viewportMode] 保持镜像（默认桌面视口）。 */
+    @Volatile
+    private var currentDesktopMode: Boolean = true
+
     @Volatile
     private var activeActionIsUserInitiated: Boolean = false
 
@@ -246,15 +248,40 @@ internal class AgentBrowserSession(
         return result
     }
 
-    fun navigateFromUser(context: Context, url: String): BrowserToolResult {
+    fun navigateFromUser(context: Context, url: String, desktopMode: Boolean? = null): BrowserToolResult {
         val target = url.trim().let { value ->
             if (value.isNotBlank() && "://" !in value) "https://$value" else value
         }
+        val args = JSONObject().put("action", "navigate").put("url", target)
+        if (desktopMode != null) {
+            args.put("desktop_mode", desktopMode)
+        }
         return executeInternal(
             context = context,
-            args = JSONObject().put("action", "navigate").put("url", target),
+            args = args,
             userInitiated = true,
         )
+    }
+
+    fun setDesktopModeFromUser(context: Context, enabled: Boolean): BrowserToolResult {
+        appContext = context.applicationContext
+        val url = currentUrl.trim()
+        if (url.isNotBlank()) {
+            return navigateFromUser(context.applicationContext, url, desktopMode = enabled)
+        }
+        return try {
+            operationLock.withLock {
+                if (closed) return@withLock errorResult("set_desktop_mode", "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
+                callOnMain {
+                    currentDesktopMode = enabled
+                    webView?.let { applyDesktopModeOnMain(it, enabled) }
+                    publishSnapshotOnMain()
+                }
+                toolResult(baseEnvelope("set_desktop_mode", ok = true, status = "ok"))
+            }
+        } finally {
+            onIdle()
+        }
     }
 
     fun goBackFromUser(): BrowserToolResult =
@@ -694,6 +721,12 @@ internal class AgentBrowserSession(
             )
         }
         val view = ensureWebView()
+        if (args.has("desktop_mode")) {
+            val requestedDesktop = args.optBoolean("desktop_mode", false)
+            callOnMain {
+                applyDesktopModeOnMain(view, requestedDesktop)
+            }
+        }
         val epoch = activeOperationEpoch
         val waiter = LoadWaiter()
         currentLoadWaiter = waiter
@@ -1619,6 +1652,7 @@ internal class AgentBrowserSession(
         val beforeUrl = currentUrl
         val actionStartMs = SystemClock.uptimeMillis()
         viewportMode = nextMode
+        currentDesktopMode = nextMode == BrowserViewportMode.DESKTOP
         callOnMain {
             BrowserWebViewController.applyViewportAndUserAgent(view, nextMode)
             val metrics = (appContext ?: view.context).resources.displayMetrics
@@ -2250,6 +2284,16 @@ internal class AgentBrowserSession(
             .put("message", message),
     )
 
+    /**
+     * Flat 的 desktop_mode / 桌面站点开关统一映射到上游视口模式：
+     * UA、宽视口与概览缩放由 [BrowserWebViewController] 一处管理，避免两套 UA 逻辑互相覆盖。
+     */
+    private fun applyDesktopModeOnMain(view: WebView, enabled: Boolean) {
+        currentDesktopMode = enabled
+        viewportMode = if (enabled) BrowserViewportMode.DESKTOP else BrowserViewportMode.MOBILE
+        BrowserWebViewController.applyViewportAndUserAgent(view, viewportMode)
+    }
+
     private fun publishSnapshotOnMain() {
         val view = webView
         val pageAvailable = view != null && currentUrl.isNotBlank()
@@ -2269,6 +2313,7 @@ internal class AgentBrowserSession(
             canGoForward = runCatching { view?.canGoForward() == true }.getOrDefault(false),
             error = currentError,
             isUserControlling = userControlActive,
+            isDesktopMode = currentDesktopMode,
             lastAgentRunId = lastAgentRunId,
             lastAgentToolCallId = lastAgentToolCallId,
             isAgentActive = agentRunning,

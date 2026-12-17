@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -15,6 +17,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -57,9 +60,12 @@ import androidx.compose.ui.util.fastRoundToInt
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.mangi.eta.BuildConfig
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.R
+import io.github.mangi.eta.data.update.AppUpdateManager
 import io.github.mangi.eta.agent.device.BoundedRootCommandExecutor
 import io.github.mangi.eta.agent.device.DeviceLocationProvider
 import io.github.mangi.eta.agent.device.RootAccess
@@ -67,14 +73,21 @@ import io.github.mangi.eta.ui.screens.scheduled.ScheduledTaskDetailScreen
 import io.github.mangi.eta.ui.screens.scheduled.ScheduledTaskEditorScreen
 import io.github.mangi.eta.ui.screens.scheduled.ScheduledTasksScreen
 import io.github.mangi.eta.core.AndroidAgentLogger
+import io.github.mangi.eta.core.CrashReportStore
+import io.github.mangi.eta.core.CrashReportSummary
+import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.model.Project
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
+import io.github.mangi.eta.ui.screens.settings.AppIconSettingsScreen
+import io.github.mangi.eta.ui.screens.settings.SelfHelpDoctorScreen
+import io.github.mangi.eta.ui.screens.settings.TokenUsageScreen
 import io.github.mangi.eta.ui.screens.settings.AppearanceSettingsScreen
 import io.github.mangi.eta.ui.IncomingShareRequest
 import io.github.mangi.eta.ui.screens.settings.SettingsScreen
 import io.github.mangi.eta.ui.components.ChatImagePreviewHost
 import io.github.mangi.eta.ui.components.DialogActions
 import io.github.mangi.eta.ui.components.LocalChatImagePreviewer
+import io.github.mangi.eta.ui.components.SafeUriHandlerHost
 import io.github.mangi.eta.ui.components.currentGlassOverlayBackdrop
 import io.github.mangi.eta.ui.components.pane.rememberConversationPaneState
 import io.github.mangi.eta.ui.layout.DockedConversationPaneMinWidth
@@ -121,6 +134,10 @@ import io.github.mangi.eta.ui.screens.permissions.PermissionHealthScreen
 import io.github.mangi.eta.ui.screens.projects.MoveToProjectSheet
 import io.github.mangi.eta.ui.screens.projects.ProjectEditorSheet
 import io.github.mangi.eta.ui.screens.projects.ProjectEmptyChatState
+import io.github.mangi.eta.ui.screens.plugins.AgentPluginsScreen
+import io.github.mangi.eta.ui.screens.plugins.PluginDetailScreen
+import io.github.mangi.eta.ui.screens.plugins.PluginPanelScreen
+import io.github.mangi.eta.ui.screens.settings.AppInspectSettingsScreen
 import io.github.mangi.eta.ui.screens.settings.AssistantOverlaySettingsScreen
 import io.github.mangi.eta.ui.screens.settings.ConversationTitleSettingsScreen
 import io.github.mangi.eta.ui.screens.skills.AgentSkillsScreen
@@ -140,9 +157,12 @@ import io.github.mangi.eta.ui.screens.voice.SpeechSettingsScreen
 import io.github.mangi.eta.ui.screens.voice.SpeechSynthesisScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassDialog
 import top.yukonga.miuix.kmp.glass.GlassDialogButton
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
@@ -162,12 +182,12 @@ import top.yukonga.miuix.kmp.nav.transition.navGraphicsTransition
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import io.github.mangi.eta.ui.state.TerminalProjectTarget
 import io.github.mangi.eta.ui.state.AgentAppState
 import io.github.mangi.eta.ui.state.ArchivedConversationRequest
 import io.github.mangi.eta.ui.state.CharacterLibraryViewModel
 import io.github.mangi.eta.ui.state.CommunityCatalogViewModel
 import io.github.mangi.eta.ui.state.ConversationMarkdownExporter
+import io.github.mangi.eta.ui.state.TerminalProjectTarget
 import io.github.mangi.eta.ui.state.buildToolsState
 
 /**
@@ -284,6 +304,7 @@ fun AgentAppRoot(
     val appViewModel = viewModel<AgentAppViewModel>(factory = AgentAppViewModel.Factory)
     val agentState = appViewModel.state
     val skills = appViewModel.skills
+    val plugins = appViewModel.plugins
     val memory = appViewModel.memory
     val permissionHealth = appViewModel.permissionHealth
     val configuration = LocalConfiguration.current
@@ -346,6 +367,25 @@ fun AgentAppRoot(
     var projectDeleteTarget by remember { mutableStateOf<Project?>(null) }
     var messageDeleteTarget by remember { mutableStateOf<MessageMutationTarget?>(null) }
     var messageRegenerateTarget by remember { mutableStateOf<MessageMutationTarget?>(null) }
+    var unreadCrash by remember { mutableStateOf<CrashReportSummary?>(null) }
+    var retainedCrash by remember { mutableStateOf<CrashReportSummary?>(null) }
+    if (unreadCrash != null) retainedCrash = unreadCrash
+    val currentRoute = backStack.lastOrNull()
+    LaunchedEffect(currentRoute) {
+        currentRoute?.let { CrashReportStore.recordRoute(it::class.simpleName.orEmpty()) }
+    }
+    LaunchedEffect(Unit) {
+        unreadCrash = withContext(Dispatchers.IO) { CrashReportStore.peekUnreadCrash(context) }
+    }
+    LaunchedEffect(context) {
+        AppUpdateManager.init(context)
+        delay(2_500L)
+        AppUpdateManager.checkSilentlyIfDue(
+            currentVersionName = BuildConfig.VERSION_NAME,
+            currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
+        )
+    }
+    val updateBadgeState by AppUpdateManager.stateFlow.collectAsStateWithLifecycle()
     val conversationExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/markdown"),
     ) { uri ->
@@ -465,6 +505,15 @@ fun AgentAppRoot(
         }
     }
 
+    LaunchedEffect(openTerminal) {
+        if (openTerminal) {
+            appViewModel.terminalStore.focusProject(null)
+            appViewModel.consoleStore.focusProject(null)
+            if (backStack.lastOrNull() != AppRoute.Terminal) backStack.add(AppRoute.Terminal)
+            onTerminalOpened()
+        }
+    }
+
     fun selectConversation(conversationId: String) {
         val onHome = backStack.lastOrNull() == AppRoute.Home
         focusManager.clearFocus()
@@ -554,6 +603,25 @@ fun AgentAppRoot(
                     )
                 }
             },
+            onConversationsBatchDelete = { ids ->
+                val browserKey = (backStack.lastOrNull() as? AppRoute.Browser)?.sessionKey
+                val res = agentState.deleteConversations(ids)
+                if (browserKey != null && browserKey in ids) {
+                    navigator.popToHome()
+                }
+                val msg = when {
+                    res.deletedCount > 0 && res.skippedActiveCount > 0 ->
+                        resources.getString(R.string.conversation_batch_deleted_with_skipped, res.deletedCount, res.skippedActiveCount)
+                    res.deletedCount > 0 ->
+                        resources.getString(R.string.conversation_batch_deleted, res.deletedCount)
+                    res.skippedActiveCount > 0 ->
+                        resources.getString(R.string.conversation_batch_all_skipped)
+                    else -> null
+                }
+                if (msg != null) {
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            },
             onCreateProject = {
                 projectEditorRequest = ProjectEditorRequest(
                     editingProject = null,
@@ -592,6 +660,10 @@ fun AgentAppRoot(
                     )
                 }
             },
+            onOpenTools = { pushRoute(AppRoute.Tools) },
+            onOpenSkills = { pushRoute(AppRoute.Skills) },
+            onOpenCharacters = { pushRoute(AppRoute.Characters) },
+            activeModelLabel = agentState.modelPickerState.selectedModel?.displayName,
             onOpenScheduledTasks = { pushRoute(AppRoute.ScheduledTasks) },
             onOpenPermissions = { pushRoute(AppRoute.Permissions) },
             onOpenSettings = { pushRoute(AppRoute.Settings) },
@@ -599,8 +671,12 @@ fun AgentAppRoot(
             homeTitle = if (isHome) agentState.currentConversationTitle else null,
             homeCharacter = if (isHome) agentState.homeState.roleplayChatUi() else null,
             homeModelPickerState = if (isHome) agentState.modelPickerState else null,
+            homeReasoningEffort = agentState.homeState.reasoningEffort,
+            homeAvailableReasoningEfforts = agentState.homeState.availableReasoningEfforts,
+            onHomeReasoningEffortChange = agentState::updateReasoningEffort,
             isHomeStreaming = isHome && agentState.homeState.isStreaming,
             hasPermissionAttention = isHome && hasPermissionAttention,
+            hasUpdateAttention = isHome && updateBadgeState.showBadge,
             onHomeModelSelected = agentState::selectModel,
             onOpenCharacter = {
                 agentState.homeState.roleplay?.let { pushRoute(AppRoute.CharacterDetail(it.characterId)) }
@@ -680,6 +756,9 @@ fun AgentAppRoot(
         }
         secondaryEntry<AppRoute.AssistantOverlaySettings>(swipeDismiss, showTopBarBackButton) {
             AssistantOverlaySettingsScreen(onBack = onPop)
+        }
+        secondaryEntry<AppRoute.AppInspectSettings>(swipeDismiss, showTopBarBackButton) {
+            AppInspectSettingsScreen(onBack = onPop)
         }
         secondaryEntry<AppRoute.Skills>(swipeDismiss, showTopBarBackButton) {
             LaunchedEffect(Unit) {
@@ -937,7 +1016,124 @@ fun AgentAppRoot(
             SpeechOssScreen(onBack = onPop)
         }
         secondaryEntry<AppRoute.AppearanceSettings>(swipeDismiss, showTopBarBackButton) {
-            AppearanceSettingsScreen(onBack = onPop)
+            AppearanceSettingsScreen(
+                onBack = onPop,
+                onOpenAppIconSettings = { onPush(AppRoute.AppIconSettings) },
+            )
+        }
+        secondaryEntry<AppRoute.AppIconSettings>(swipeDismiss, showTopBarBackButton) {
+            AppIconSettingsScreen(onBack = onPop)
+        }
+        secondaryEntry<AppRoute.TokenUsage>(swipeDismiss, showTopBarBackButton) {
+            TokenUsageScreen(onBack = onPop)
+        }
+        secondaryEntry<AppRoute.SelfHelpDoctor>(swipeDismiss, showTopBarBackButton) {
+            SelfHelpDoctorScreen(
+                onStartDoctorDiagnosis = { prompt ->
+                    createConversation()
+                    requestExecutionNotifications()
+                    agentState.sendCurrentMessage(prompt)
+                },
+                onBack = onPop,
+            )
+        }
+        secondaryEntry<AppRoute.Plugins>(swipeDismiss, showTopBarBackButton) {
+            val lifecycleOwner = LocalLifecycleOwner.current
+            LaunchedEffect(Unit) {
+                plugins.refresh()
+            }
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        plugins.refreshAuthStates()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+            AgentPluginsScreen(
+                state = plugins.uiState,
+                onBack = onPop,
+                onSearchQueryChange = plugins::updateSearchQuery,
+                onInstallBuiltinConnector = plugins::installBuiltinConnector,
+                onCreateCustomConnector = { name, loginUrl, desc, desktopMode, onCreated ->
+                    plugins.createCustomWebConnector(name, loginUrl, desc, desktopMode) { createdId ->
+                        onCreated(createdId)
+                    }
+                },
+                onImportArchive = plugins::importArchive,
+                onConfirmPending = plugins::confirmPendingInstall,
+                onDismissPending = plugins::dismissPendingInstall,
+                onTogglePlugin = plugins::togglePlugin,
+                onOpenDetail = { pluginId -> onPush(AppRoute.PluginDetail(pluginId)) },
+                onAskAiBuildPlugin = {
+                    createConversation()
+                    agentState.prefillDraft("请使用 plugin-builder 技能帮我制作一个 Eta 插件：")
+                },
+                onDismissNotice = plugins::dismissNotice,
+            )
+        }
+        secondaryEntry<AppRoute.PluginDetail>(swipeDismiss, showTopBarBackButton) { route ->
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, route.pluginId) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        plugins.refreshAuthStates()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+            val record = plugins.uiState.plugins.firstOrNull { it.manifest.id == route.pluginId }
+            PluginDetailScreen(
+                record = record,
+                storageBytes = plugins.storageSizeBytes(route.pluginId),
+                authConnected = plugins.uiState.authConnectedMap[route.pluginId] == true,
+                hasSavedTokenField = { key -> plugins.hasSavedTokenField(route.pluginId, key) },
+                notice = plugins.uiState.notice,
+                onDismissNotice = plugins::dismissNotice,
+                onBack = onPop,
+                onToggleEnabled = { enabled -> plugins.togglePlugin(route.pluginId, enabled) },
+                onToggleSurface = { surface, enabled -> plugins.toggleSurface(route.pluginId, surface, enabled) },
+                onOpenPanel = { panelId -> onPush(AppRoute.PluginPanel(route.pluginId, panelId)) },
+                onOpenWebLogin = { loginUrl, desktopMode ->
+                    if (loginUrl.isNotBlank()) {
+                        context.startActivity(
+                            AgentBrowserActivity.createLoginIntent(
+                                context = context,
+                                sessionKey = "connector_login:${route.pluginId}",
+                                initialUrl = loginUrl,
+                                desktopMode = desktopMode,
+                            ),
+                        )
+                    }
+                },
+                onSaveTokenFields = { values -> plugins.saveTokenAuth(route.pluginId, values) },
+                onDisconnectAuth = { plugins.disconnectAuth(route.pluginId) },
+                onAskAiFixPlugin = { broken ->
+                    val dir = plugins.pluginDir(broken.manifest.id).absolutePath
+                    createConversation()
+                    agentState.prefillDraft(
+                        "请使用 plugin-builder 技能帮我检查并修复插件「${broken.manifest.name}」（目录：$dir），最近报错：${broken.lastError.orEmpty()}",
+                    )
+                },
+                onUninstall = {
+                    plugins.uninstallPlugin(route.pluginId)
+                    onPop()
+                },
+            )
+        }
+        secondaryEntry<AppRoute.PluginPanel>(swipeDismiss, showTopBarBackButton) { route ->
+            LaunchedEffect(route.pluginId, route.panelId) {
+                plugins.openPanel(route.pluginId, route.panelId)
+            }
+            PluginPanelScreen(
+                state = plugins.panelState,
+                pluginDir = plugins.pluginDir(route.pluginId),
+                onBack = onPop,
+                onRefresh = { plugins.openPanel(route.pluginId, route.panelId) },
+                onAction = plugins::dispatchPanelAction,
+            )
         }
         secondaryEntry<AppRoute.DataBackup>(swipeDismiss, showTopBarBackButton) {
             DataBackupScreen(
@@ -1108,7 +1304,8 @@ fun AgentAppRoot(
     } else {
         NavSwipeDirection.LeftToRight
     }
-    ChatImagePreviewHost {
+    SafeUriHandlerHost {
+        ChatImagePreviewHost {
         val previewer = LocalChatImagePreviewer.current
         LaunchedEffect(previewer, navigationResetKey) {
             snapshotFlow { backStack.lastOrNull() to settingsDetailStack.lastOrNull() }.collect {
@@ -1190,6 +1387,12 @@ fun AgentAppRoot(
                             AgentHomeAction.OpenSettings -> pushRoute(AppRoute.Settings)
                             AgentHomeAction.OpenBrowser -> openConversationBrowser()
                             AgentHomeAction.ExpandRunTrace -> Unit
+                            is AgentHomeAction.QuoteMessage ->
+                                agentState.quoteMessage(action.messageId, action.role, action.content)
+                            AgentHomeAction.ClearQuotedMessage -> agentState.clearQuotedMessage()
+                            AgentHomeAction.OpenAppearanceSettings -> pushRoute(AppRoute.AppearanceSettings)
+                            AgentHomeAction.OpenTokenUsageDashboard -> pushRoute(AppRoute.TokenUsage)
+                            is AgentHomeAction.PrefillDraft -> agentState.prefillDraft(action.text)
                         }
                     }
                     entry<AppRoute.Home>(swipeDismiss = activeSwipeDismiss) {
@@ -1217,6 +1420,32 @@ fun AgentAppRoot(
                                         if (visible && isHomeDockedMode && windowWidthDp < 1180.dp) {
                                             dockedPaneExpanded = false
                                         }
+                                    },
+                                    pendingPluginInstall = plugins.uiState.pendingInstalls.firstOrNull(),
+                                    pendingPluginInstallBusy = plugins.uiState.isImporting,
+                                    onConfirmPluginInstall = { stagingId ->
+                                        plugins.confirmPendingInstall(stagingId)
+                                    },
+                                    onDismissPluginInstall = { stagingId ->
+                                        plugins.dismissPendingInstall(stagingId)
+                                    },
+                                    pluginMessageActions = remember(plugins.uiState.plugins) {
+                                        plugins.activeMessageActions()
+                                    },
+                                    onRunPluginMessageAction = { entry, msgId, role, text ->
+                                        plugins.runMessageAction(
+                                            entry = entry,
+                                            messageId = msgId,
+                                            role = role,
+                                            content = text,
+                                            onPrefillDraft = { draft -> agentState.prefillDraft(draft) },
+                                            onOpenPanel = { pId, panelId ->
+                                                pushRoute(AppRoute.PluginPanel(pId, panelId))
+                                            },
+                                            onToast = { msg ->
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            },
+                                        )
                                     },
                                     emptyContent = activeProject?.let { project ->
                                         { emptyModifier ->
@@ -1423,6 +1652,7 @@ fun AgentAppRoot(
                         },
                     )
             }
+        }
         }
     }
 
@@ -1644,6 +1874,81 @@ fun AgentAppRoot(
                 messageRegenerateTarget = null
             },
         )
+    }
+
+    val activeCrash = unreadCrash ?: retainedCrash
+    GlassDialog(
+        show = unreadCrash != null,
+        backdrop = sceneBackdrop,
+        title = stringResource(R.string.crash_resume_dialog_title),
+        summary = activeCrash?.let { summary ->
+            stringResource(R.string.crash_resume_dialog_summary, summary.headline)
+        },
+        onDismissRequest = {
+            CrashReportStore.markUnreadCrashHandled(context)
+            unreadCrash = null
+        },
+        onDismissFinished = { if (unreadCrash == null) retainedCrash = null },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    text = stringResource(R.string.crash_action_copy),
+                    onClick = {
+                        val report = activeCrash ?: return@TextButton
+                        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
+                            ClipData.newPlainText("Eta Flat Crash Report", report.reportText),
+                        )
+                        Toast.makeText(
+                            context.applicationContext,
+                            context.getString(R.string.crash_copied_toast),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        CrashReportStore.markUnreadCrashHandled(context)
+                        unreadCrash = null
+                    },
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = stringResource(R.string.crash_action_share),
+                    onClick = {
+                        val report = activeCrash ?: return@TextButton
+                        val shareIntent = CrashReportStore.createShareDiagnosticIntent(context, report.reportText)
+                        if (shareIntent != null) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(shareIntent, context.getString(R.string.crash_action_share)),
+                                )
+                            }.onFailure {
+                                Toast.makeText(
+                                    context.applicationContext,
+                                    context.getString(R.string.crash_share_failed),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                        CrashReportStore.markUnreadCrashHandled(context)
+                        unreadCrash = null
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            TextButton(
+                text = stringResource(R.string.crash_resume_dismiss),
+                onClick = {
+                    CrashReportStore.markUnreadCrashHandled(context)
+                    unreadCrash = null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 
     val activeEditor = projectEditorRequest
@@ -1884,6 +2189,7 @@ internal fun AppRoute.isSettingsDetailRoute(): Boolean = when (this) {
     AppRoute.Subagents,
     AppRoute.ConversationTitleSettings,
     AppRoute.AssistantOverlaySettings,
+    AppRoute.AppInspectSettings,
     AppRoute.Characters,
     is AppRoute.CharacterDetail,
     is AppRoute.CharacterEditor,
@@ -1911,5 +2217,28 @@ internal fun AppRoute.isSettingsDetailRoute(): Boolean = when (this) {
     is AppRoute.ModelProviderDetail,
     is AppRoute.ModelProviderNew,
     is AppRoute.ModelEditor,
+    AppRoute.AppIconSettings,
+    AppRoute.TokenUsage,
+    AppRoute.SelfHelpDoctor,
+    AppRoute.Plugins,
+    is AppRoute.PluginDetail,
+    is AppRoute.PluginPanel,
     -> true
 }
+
+private fun shellSingleQuote(value: String): String =
+    "'" + value.replace("'", "'\"'\"'") + "'"
+
+private fun openSettingsWithFallback(
+    context: android.content.Context,
+    primaryIntent: Intent,
+) {
+    val launched = runCatching {
+        context.startActivity(primaryIntent)
+        true
+    }.getOrDefault(false)
+    if (!launched) {
+        openAppDetailsSettings(context)
+    }
+}
+
