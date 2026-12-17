@@ -130,6 +130,39 @@ class AgentAppStateConversationLoadingTest {
     }
 
     @Test
+    fun startupNewConversationModeOpensEmptyChatWhilePreservingHistoryList() {
+        seed("first" to conversation("first"), "second" to conversation("second"))
+        val state = AgentAppState(
+            context = context,
+            scope = scope,
+            initialConversations = AgentConversationStore.load(
+                context,
+                AgentConversationStore.InitialSelection.Blank,
+            ),
+        )
+
+        assertEquals(null, state.conversationPaneState.selectedConversationId)
+        assertTrue(state.homeState.messages.isEmpty())
+        assertEquals(setOf("first", "second"), state.conversationPaneState.conversations.map { it.id }.toSet())
+    }
+
+    @Test
+    fun batchDeleteConversationsDeletesIdleAndQueuesActiveRuns() {
+        seed("first" to conversation("first"), "second" to conversation("second"), "third" to conversation("third"))
+        val state = AgentAppState(context, scope)
+        state.registerRunForTest("run-second", "second")
+
+        val result = state.deleteConversations(listOf("first", "second"))
+
+        assertEquals(1, result.deletedCount)
+        assertEquals(1, result.skippedActiveCount)
+        awaitCondition { runBlocking { EtaDatabase.get(context).conversationDao().messageCount("first") == 0 } }
+        assertEquals(3, runBlocking { EtaDatabase.get(context).conversationDao().messageCount("second") })
+        assertEquals(3, runBlocking { EtaDatabase.get(context).conversationDao().messageCount("third") })
+        assertEquals(setOf("second", "third"), state.conversationPaneState.conversations.map { it.id }.toSet())
+    }
+
+    @Test
     fun searchAndExportIncludeMessagesOutsideTheLoadedWindow() {
         seed("first" to conversation("first"), "second" to conversation("second", count = 150))
         val state = AgentAppState(context, scope)

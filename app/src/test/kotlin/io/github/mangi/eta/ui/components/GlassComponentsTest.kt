@@ -584,6 +584,20 @@ class GlassComponentsTest {
         }
     }
 
+    private fun mount(
+        activity: ComponentActivity,
+        scope: CoroutineScope,
+        recomposer: Recomposer,
+        content: @Composable () -> Unit,
+    ) {
+        scope.launch { recomposer.runRecomposeAndApplyChanges() }
+        val composeView = ComposeView(activity).apply {
+            setParentCompositionContext(recomposer)
+            setContent(content)
+        }
+        activity.setContentView(composeView)
+    }
+
     @Test
     fun systemNoticeMessages_exposeRetryButtonNextToCopyAndInvokeRegenerateCallback() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
@@ -650,20 +664,6 @@ class GlassComponentsTest {
             controller.pause().stop().destroy()
             ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
         }
-    }
-
-    private fun mount(
-        activity: ComponentActivity,
-        scope: CoroutineScope,
-        recomposer: Recomposer,
-        content: @Composable () -> Unit,
-    ) {
-        scope.launch { recomposer.runRecomposeAndApplyChanges() }
-        val composeView = ComposeView(activity).apply {
-            setParentCompositionContext(recomposer)
-            setContent(content)
-        }
-        activity.setContentView(composeView)
     }
 
     private fun findClickableNodeByText(activity: ComponentActivity, text: String): SemanticsNode? =

@@ -1264,6 +1264,20 @@ class SubagentTest {
         }
     }
 
+    @Test
+    fun readonlyGuardAllowsConsolidatedReadsAndRejectsWrites() {
+        // 上游去角色化后以 SubagentToolGuard 只读护栏替代 Flat 的 SubagentProfile 过滤。
+        fun decision(name: String, args: String) =
+            SubagentToolGuard.evaluate(name, args, readonly = true)
+        assertTrue(decision("calendar", """{"action":"search","query":"周会"}""") is ToolExecutionDecision.Allow)
+        assertTrue(decision("calendar", """{"action":"create","title":"周会"}""") is ToolExecutionDecision.Reject)
+        assertTrue(decision("device_control", """{"action":"volume","stream":"media","percent":50}""") is ToolExecutionDecision.Reject)
+        // Flat 新增主会话专属工具同样拦截
+        assertTrue(decision("ask_user_question", "{}") is ToolExecutionDecision.Reject)
+        assertTrue(decision("update_task_list", "{}") is ToolExecutionDecision.Reject)
+        assertTrue(decision("plugin_list", "{}") is ToolExecutionDecision.Reject)
+    }
+
     private fun hasUnpairedSurrogate(text: String): Boolean {
         var index = 0
         while (index < text.length) {

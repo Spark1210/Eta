@@ -411,6 +411,7 @@ internal fun ConversationPaneBottomDock(
     query: String,
     isRevealed: Boolean,
     hasPermissionAttention: Boolean,
+    hasUpdateAttention: Boolean = false,
     containerColor: Color,
     backdrop: LayerBackdrop?,
     onSearchChange: (String) -> Unit,
@@ -471,7 +472,11 @@ internal fun ConversationPaneBottomDock(
     } else {
         stringResource(R.string.route_permissions)
     }
-    val settingsDesc = stringResource(R.string.route_settings)
+    val settingsDesc = if (hasUpdateAttention) {
+        stringResource(R.string.conversation_settings_update_attention)
+    } else {
+        stringResource(R.string.route_settings)
+    }
     val cancelText = stringResource(R.string.action_cancel)
     val placeholder = stringResource(R.string.conversation_search_hint)
     val clearDescription = stringResource(R.string.page_clear_84fcd7)
@@ -628,6 +633,7 @@ internal fun ConversationPaneBottomDock(
                     PaneDockActionButtons(
                         enabled = !searchExpanded && !selectionMode,
                         hasPermissionAttention = hasPermissionAttention,
+                        hasUpdateAttention = hasUpdateAttention,
                         permissionsDesc = permissionsDesc,
                         settingsDesc = settingsDesc,
                         backdrop = activeBackdrop,
@@ -876,6 +882,7 @@ private fun CoordinatedDockSearchLayout(
 private fun PaneDockActionButtons(
     enabled: Boolean,
     hasPermissionAttention: Boolean,
+    hasUpdateAttention: Boolean = false,
     permissionsDesc: String,
     settingsDesc: String,
     backdrop: Backdrop?,
@@ -895,7 +902,7 @@ private fun PaneDockActionButtons(
         PaneDockCircleButton(
             icon = MiuixIcons.Symbol.Settings,
             contentDescription = settingsDesc,
-            showBadge = false,
+            showBadge = hasUpdateAttention,
             enabled = enabled,
             backdrop = backdrop,
             onClick = onOpenSettings,

@@ -11,10 +11,13 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
+import io.github.mangi.eta.BuildConfig
 import io.github.mangi.eta.agent.model.AgentConversationCodec
+import io.github.mangi.eta.agent.model.catalog.AgentFileToolCatalog
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
 import io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot
+import io.github.mangi.eta.agent.terminal.files.FileActivityPayload
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.data.model.CustomBody
 import io.github.mangi.eta.data.model.CustomHeader
@@ -111,7 +114,8 @@ internal object AgentRuntimeWire {
     /** client -> service：单独取消当前活跃 run 中的某一个子智能体实例，不中断父运行或兄弟实例。 */
     const val MSG_CANCEL_SUBAGENT = 20
 
-    private const val MODULE_PACKAGE = "io.github.mangi.eta"
+    private val MODULE_PACKAGE: String
+        get() = BuildConfig.APPLICATION_ID
     private const val SERVICE_CLASS = "io.github.mangi.eta.agent.runtime.AgentRuntimeService"
 
     private const val KEY_TYPE = "type"
@@ -147,6 +151,8 @@ internal object AgentRuntimeWire {
     private const val KEY_DEVICE_SENSITIVE_READ_TOOLS = "device_sensitive_read_tools"
     private const val KEY_DEVICE_SENSITIVE_ACTION_TOOLS = "device_sensitive_action_tools"
     private const val KEY_SUBAGENT_TOOLS = "subagent_tools"
+    private const val KEY_APP_INSPECT_TOOLS = "app_inspect_tools"
+    private const val KEY_APP_INSPECT_ADVANCED = "app_inspect_advanced"
     private const val KEY_THINKING_ENABLED = "thinking_enabled"
     private const val KEY_REASONING_EFFORT = "reasoning_effort"
     private const val KEY_REASONING_CAPABILITIES_JSON = "reasoning_capabilities_json"
@@ -381,6 +387,8 @@ internal object AgentRuntimeWire {
         putBoolean(KEY_DEVICE_SENSITIVE_READ_TOOLS, request.config.deviceSensitiveReadTools)
         putBoolean(KEY_DEVICE_SENSITIVE_ACTION_TOOLS, request.config.deviceSensitiveActionTools)
         putBoolean(KEY_SUBAGENT_TOOLS, request.config.subagentTools)
+        putBoolean(KEY_APP_INSPECT_TOOLS, request.config.appInspectTools)
+        putBoolean(KEY_APP_INSPECT_ADVANCED, request.config.appInspectAdvanced)
         putBoolean(KEY_THINKING_ENABLED, request.config.effectiveReasoningEffort.enablesReasoning)
         putString(KEY_REASONING_EFFORT, request.config.effectiveReasoningEffort.wireValue)
         request.config.reasoningCapabilities?.let {
@@ -596,6 +604,8 @@ internal object AgentRuntimeWire {
                     KEY_SUBAGENT_TOOLS,
                     Prefs.Keys.BOOLEAN_DEFAULTS.getValue(Prefs.Keys.AGENT_SUBAGENT_ENABLED),
                 ),
+                appInspectTools = bundle.getBoolean(KEY_APP_INSPECT_TOOLS, false),
+                appInspectAdvanced = bundle.getBoolean(KEY_APP_INSPECT_ADVANCED, false),
                 thinkingEnabled = bundle.getBoolean(KEY_THINKING_ENABLED),
                 reasoningEffort = if (bundle.containsKey(KEY_REASONING_EFFORT)) {
                     ReasoningEffort.fromWireValue(bundle.getString(KEY_REASONING_EFFORT))
@@ -940,11 +950,11 @@ internal object AgentRuntimeWire {
                 putString("name", event.name)
                 putString("args_preview", event.argsPreview)
                 event.command?.let { raw ->
-                    val safeCommand = when {
-                        event.name == AgentSubagentToolCatalog.TOOL_NAME ->
+                    val safeCommand = when (event.name) {
+                        AgentSubagentToolCatalog.TOOL_NAME ->
                             SubagentActivitySnapshot.sanitizeForWire(raw, MAX_DRAIN_CONTENT_CHARS) ?: raw
-                        event.name in io.github.mangi.eta.agent.model.catalog.AgentFileToolCatalog.names ->
-                            io.github.mangi.eta.agent.terminal.files.FileActivityPayload.sanitizeForWire(raw, MAX_DRAIN_CONTENT_CHARS)
+                        in AgentFileToolCatalog.names ->
+                            FileActivityPayload.sanitizeForWire(raw, MAX_DRAIN_CONTENT_CHARS)
                                 ?: raw.boundedText(MAX_DRAIN_CONTENT_CHARS)
                         else -> raw
                     }
@@ -962,12 +972,12 @@ internal object AgentRuntimeWire {
                 putInt("image_bytes", event.imageBytes)
                 event.success?.let { putBoolean("success", it) }
                 event.command?.let { raw ->
-                    val safeCommand = when {
-                        event.name == AgentSubagentToolCatalog.TOOL_NAME ->
+                    val safeCommand = when (event.name) {
+                        AgentSubagentToolCatalog.TOOL_NAME ->
                             SubagentActivitySnapshot.sanitizeForWire(raw, MAX_DRAIN_CONTENT_CHARS)
                                 ?: raw.boundedText(MAX_DRAIN_CONTENT_CHARS)
-                        event.name in io.github.mangi.eta.agent.model.catalog.AgentFileToolCatalog.names ->
-                            io.github.mangi.eta.agent.terminal.files.FileActivityPayload.sanitizeForWire(raw, MAX_DRAIN_CONTENT_CHARS)
+                        in AgentFileToolCatalog.names ->
+                            FileActivityPayload.sanitizeForWire(raw, MAX_DRAIN_CONTENT_CHARS)
                                 ?: raw.boundedText(MAX_DRAIN_CONTENT_CHARS)
                         else -> raw.boundedText(MAX_DRAIN_CONTENT_CHARS)
                     }

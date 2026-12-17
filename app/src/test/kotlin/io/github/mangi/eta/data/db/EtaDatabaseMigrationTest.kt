@@ -71,6 +71,7 @@ class EtaDatabaseMigrationTest {
                 EtaDatabase.MIGRATION_34_35,
                 EtaDatabase.MIGRATION_35_36,
                 EtaDatabase.MIGRATION_36_37,
+                EtaDatabase.MIGRATION_37_38,
             )
             .build()
         try {
@@ -135,7 +136,7 @@ class EtaDatabaseMigrationTest {
             assertEquals(false, conversations.first { it.id == "conv-1" }.isPinned)
             assertEquals(null, conversations.first { it.id == "conv-1" }.projectId)
 
-            // 验证 v32 项目表与删除项目后仅解绑会话（保留历史对话）。
+            // 验证项目表（原版 v32 / Flat v34 引入，合并后 v38）与删除项目后仅解绑会话（保留历史对话）。
             runBlocking(Dispatchers.IO) {
                 database.projectDao().upsert(
                     ProjectEntity(
@@ -165,6 +166,7 @@ class EtaDatabaseMigrationTest {
             assertEquals(ProviderAuthModes.API_KEY, provider.authMode)
             assertEquals("fixture-existing-api-key", provider.apiKey)
             assertEquals(false, migratedMessage.isEdited)
+            assertEquals(0L, migratedMessage.createdAt)
             assertEquals(emptyList<RuntimeInFlightRunWithEvents>(), inFlightRuns)
             assertEquals(listOf("mcp-1"), mcpServers.map { it.id })
             assertEquals(null, mcpServers.single().toolsExpireAt)
@@ -265,11 +267,195 @@ class EtaDatabaseMigrationTest {
                 listOf(ModelSource.CATALOG, ModelSource.MANUAL),
                 provider.models.map { it.source },
             )
+            runBlocking(Dispatchers.IO) {
+                val entry = TokenUsageEntity(
+                    entryKey = "conv-1:message-migrate",
+                    conversationId = "conv-1",
+                    conversationTitle = "保留的对话",
+                    messageId = "message-migrate",
+                    providerId = "prov-1",
+                    providerName = "OpenAI",
+                    modelId = "gpt-5",
+                    modelName = "GPT-5",
+                    requestKind = "chat",
+                    inputTokens = 120,
+                    outputTokens = 45,
+                    reasoningTokens = 10,
+                    cachedTokens = 30,
+                    cacheWriteTokens = 0,
+                    contextTokens = 165,
+                    stepCount = 1,
+                    llmMs = 800L,
+                    toolMs = 0L,
+                    ttftMs = 200L,
+                    ttftSteps = 1,
+                    decodeMs = 500L,
+                    decodeTokens = 45,
+                    timestampMs = 1_700_000_000_000L,
+                    dayKey = "2023-11-14",
+                )
+                assertEquals(true, database.tokenUsageDao().insertIgnore(entry) > 0L)
+                assertEquals(-1L, database.tokenUsageDao().insertIgnore(entry))
+                assertEquals(1, database.tokenUsageDao().count())
+                assertEquals(listOf(entry.copy(id = 1L)), database.tokenUsageDao().allEntries())
+            }
         } finally {
             database.close()
             context.deleteDatabase(databaseName)
         }
     }
+
+
+    @Test
+    fun migration37To38AddsFlatTokenLedgerAndMessageTimestampIdempotently() {
+        // 原版 v37 形态：已有 projects/project_id、provider_models 五列与 subagent_sessions，
+        // 缺 Flat 的 conversation_messages.created_at 与 token_usage_ledger。
+        withSupportDatabase(version = 37) { db ->
+            db.execSQL("CREATE TABLE conversations (id TEXT NOT NULL PRIMARY KEY, project_id TEXT)")
+            db.execSQL("CREATE TABLE conversation_messages (id TEXT NOT NULL PRIMARY KEY)")
+            db.execSQL(
+                "CREATE TABLE provider_models (id TEXT NOT NULL PRIMARY KEY, " +
+                    "api_protocol_override TEXT, base_url_override TEXT, max_output_tokens INTEGER, " +
+                    "reasoning_field TEXT, max_output_tokens_override INTEGER)"
+            )
+            db.execSQL(
+                "CREATE TABLE projects (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, " +
+                    "instructions TEXT NOT NULL, working_dir_kind TEXT NOT NULL DEFAULT 'none', " +
+                    "working_dir_path TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"
+            )
+            db.execSQL(
+                "CREATE TABLE subagent_sessions (id TEXT NOT NULL PRIMARY KEY, " +
+                    "session_scope_key TEXT NOT NULL, subagent_id TEXT NOT NULL, " +
+                    "conversation_id TEXT, updated_at INTEGER NOT NULL)"
+            )
+            db.execSQL("INSERT INTO conversations (id, project_id) VALUES ('conv-1', 'proj-1')")
+            db.execSQL("INSERT INTO conversation_messages (id) VALUES ('msg-1')")
+            db.execSQL(
+                "INSERT INTO provider_models VALUES ('m-1', 'responses', NULL, 4096, NULL, 8192)"
+            )
+            db.execSQL(
+                "INSERT INTO projects VALUES ('proj-1', 'P', '', 'none', NULL, 1, 2)"
+            )
+
+            EtaDatabase.MIGRATION_37_38.migrate(db)
+            // 幂等：重复执行不重复加列、不清数据。
+            EtaDatabase.MIGRATION_37_38.migrate(db)
+
+            assertEquals(0L, db.longValue("SELECT created_at FROM conversation_messages WHERE id = 'msg-1'"))
+            assertEquals(0L, db.longValue("SELECT COUNT(*) FROM token_usage_ledger"))
+            assertEquals(1L, db.longValue("SELECT COUNT(*) FROM projects WHERE id = 'proj-1'"))
+            assertEquals(4096L, db.longValue("SELECT max_output_tokens FROM provider_models WHERE id = 'm-1'"))
+            assertEquals(
+                8192L,
+                db.longValue("SELECT max_output_tokens_override FROM provider_models WHERE id = 'm-1'"),
+            )
+        }
+    }
+
+    @Test
+    fun flatV34DatabaseMigratesThroughUpstreamChainToV38() {
+        // Flat coexist v34 形态：已有 created_at、token_usage_ledger 与 projects/project_id，
+        // 缺原版 provider_models 五列与 subagent_sessions；装合并版走 34→35→36→37→38。
+        withSupportDatabase(version = 34) { db ->
+            db.execSQL("CREATE TABLE conversations (id TEXT NOT NULL PRIMARY KEY, project_id TEXT)")
+            db.execSQL(
+                "CREATE TABLE conversation_messages (id TEXT NOT NULL PRIMARY KEY, " +
+                    "created_at INTEGER NOT NULL DEFAULT 0)"
+            )
+            db.execSQL("CREATE TABLE provider_models (id TEXT NOT NULL PRIMARY KEY)")
+            db.execSQL(
+                "CREATE TABLE projects (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, " +
+                    "instructions TEXT NOT NULL, working_dir_kind TEXT NOT NULL DEFAULT 'none', " +
+                    "working_dir_path TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"
+            )
+            db.execSQL(
+                "CREATE TABLE token_usage_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "entry_key TEXT NOT NULL, conversation_id TEXT NOT NULL, " +
+                    "timestamp_ms INTEGER NOT NULL, day_key TEXT NOT NULL)"
+            )
+            // MIGRATION_35_36 建清理触发器所需的存量表（真实库中均已存在）。
+            db.execSQL("CREATE TABLE runtime_results (run_id TEXT)")
+            db.execSQL("CREATE TABLE runtime_archive_runs (archive_run_id TEXT)")
+            db.execSQL("CREATE TABLE runtime_inflight_runs (run_id TEXT)")
+            db.execSQL("CREATE TABLE conversation_context_checkpoints (conversation_id TEXT)")
+            db.execSQL("CREATE TABLE mcp_servers (id TEXT)")
+            db.execSQL("CREATE TABLE roleplay_characters (id TEXT)")
+            db.execSQL("CREATE TABLE roleplay_user_persona (id TEXT)")
+            db.execSQL("CREATE TABLE agent_text_chunks (owner_table TEXT, owner_id TEXT)")
+            db.execSQL("INSERT INTO conversations (id, project_id) VALUES ('conv-1', 'proj-1')")
+            db.execSQL("INSERT INTO conversation_messages (id, created_at) VALUES ('msg-1', 123)")
+            db.execSQL("INSERT INTO provider_models (id) VALUES ('m-1')")
+            db.execSQL("INSERT INTO projects VALUES ('proj-1', 'P', '', 'none', NULL, 1, 2)")
+            db.execSQL(
+                "INSERT INTO token_usage_ledger (entry_key, conversation_id, timestamp_ms, day_key) " +
+                    "VALUES ('conv-1:msg-1', 'conv-1', 123, '2026-12-17')"
+            )
+
+            EtaDatabase.MIGRATION_34_35.migrate(db)
+            EtaDatabase.MIGRATION_35_36.migrate(db)
+            EtaDatabase.MIGRATION_36_37.migrate(db)
+            EtaDatabase.MIGRATION_37_38.migrate(db)
+
+            // Flat 存量数据保留，时间戳不被对账迁移重置。
+            assertEquals(123L, db.longValue("SELECT created_at FROM conversation_messages WHERE id = 'msg-1'"))
+            assertEquals(1L, db.longValue("SELECT COUNT(*) FROM token_usage_ledger"))
+            assertEquals(1L, db.longValue("SELECT COUNT(*) FROM projects WHERE id = 'proj-1'"))
+            // 原版 32→34 被 Flat 版本号占用的三列由 37→38 对账补齐，其余两列经 34→37 补齐。
+            val providerColumns = db.columnNames("provider_models")
+            assertEquals(
+                true,
+                providerColumns.containsAll(
+                    setOf(
+                        "api_protocol_override",
+                        "base_url_override",
+                        "max_output_tokens",
+                        "reasoning_field",
+                        "max_output_tokens_override",
+                    ),
+                ),
+            )
+            assertEquals(0L, db.longValue("SELECT COUNT(*) FROM subagent_sessions"))
+        }
+    }
+
+    private fun withSupportDatabase(version: Int, block: (SupportSQLiteDatabase) -> Unit) {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val databaseName = "migration-merge-${UUID.randomUUID()}.db"
+        val configuration = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(databaseName)
+            .callback(
+                object : SupportSQLiteOpenHelper.Callback(version) {
+                    override fun onCreate(db: SupportSQLiteDatabase) = Unit
+
+                    override fun onUpgrade(
+                        db: SupportSQLiteDatabase,
+                        oldVersion: Int,
+                        newVersion: Int,
+                    ) = Unit
+                },
+            )
+            .build()
+        val helper = FrameworkSQLiteOpenHelperFactory().create(configuration)
+        try {
+            block(helper.writableDatabase)
+        } finally {
+            helper.close()
+            context.deleteDatabase(databaseName)
+        }
+    }
+
+    private fun SupportSQLiteDatabase.longValue(sql: String): Long =
+        query(sql).use { cursor ->
+            check(cursor.moveToFirst())
+            cursor.getLong(0)
+        }
+
+    private fun SupportSQLiteDatabase.columnNames(table: String): Set<String> =
+        query("PRAGMA table_info($table)").use { cursor ->
+            buildSet {
+                while (cursor.moveToNext()) add(cursor.getString(1))
+            }
+        }
 
     private fun createVersion6Database(
         context: Context,

@@ -3,8 +3,8 @@ package io.github.mangi.eta.ui.state
 import android.os.SystemClock
 import io.github.mangi.eta.agent.model.format.CitationFormatter
 import io.github.mangi.eta.agent.model.format.CitationSource
-import io.github.mangi.eta.agent.runtime.ipc.AgentEvent
 import io.github.mangi.eta.agent.runtime.AgentTokenUsage
+import io.github.mangi.eta.agent.runtime.ipc.AgentEvent
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
 import io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
@@ -12,15 +12,15 @@ import io.github.mangi.eta.ui.model.AgentMessageUi
 import io.github.mangi.eta.ui.model.CompactionOutcome
 import io.github.mangi.eta.ui.model.CompactionStatus
 import io.github.mangi.eta.ui.model.LiveTurnUsageUi
-import io.github.mangi.eta.ui.model.compactionStatus
 import io.github.mangi.eta.ui.model.MessageSourceUi
 import io.github.mangi.eta.ui.model.SystemNoticeCode
 import io.github.mangi.eta.ui.model.SystemNoticeMessageUi
 import io.github.mangi.eta.ui.model.ThinkingMessageUi
-import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.TokenUsageUi
+import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityStatusUi
 import io.github.mangi.eta.ui.model.UserMessageUi
+import io.github.mangi.eta.ui.model.compactionStatus
 
 internal class AgentRunMessageProjector(
     private val nowElapsedRealtime: () -> Long = { SystemClock.elapsedRealtime() },
@@ -391,6 +391,7 @@ internal class AgentRunMessageProjector(
             content = delta,
             isStreaming = true,
             renderMarkdown = false,
+            createdAt = System.currentTimeMillis(),
         )
     }
 
@@ -1000,6 +1001,7 @@ internal class AgentRunMessageProjector(
                         isStreaming = false,
                         renderMarkdown = true,
                         usage = settledUsage,
+                        createdAt = System.currentTimeMillis(),
                     )
                 } else {
                     SystemNoticeMessageUi(id = id, code = notice, detail = detail, usage = settledUsage)

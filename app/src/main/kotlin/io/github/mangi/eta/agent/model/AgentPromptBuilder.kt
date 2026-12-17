@@ -83,7 +83,7 @@ internal object AgentPromptBuilder {
     private val TERMINAL_AND_FILE_TOOL_NAMES =
         AgentTerminalToolCatalog.names + AgentFileToolCatalog.names + "read_image"
 
-    private val WEB_AND_BROWSER_TOOL_NAMES = setOf("web_search", "fetch_url", "browser_use")
+    private val WEB_AND_BROWSER_TOOL_NAMES = setOf("web_search", "image_search", "fetch_url", "browser_use")
 
     /**
      * 面向外部 MCP 客户端的自包含 GUI 操作规范（通过 `McpServerToolBridge.instructions` 下发）。
@@ -164,6 +164,8 @@ internal object AgentPromptBuilder {
             (config.browserTools && (visibleToolNames == null || visibleToolNames.any { it in WEB_AND_BROWSER_TOOL_NAMES }))
         val hasSubagentTools = config.subagentTools &&
             (visibleToolNames == null || AgentSubagentToolCatalog.TOOL_NAME in visibleToolNames)
+        val hasAppInspectTools = config.appInspectTools &&
+            (visibleToolNames == null || "app_inspect" in visibleToolNames)
 
         add(
             AgentMessage.system(
@@ -189,6 +191,9 @@ internal object AgentPromptBuilder {
         }
         if (hasSubagentTools) {
             add(AgentMessage.system(buildSubagentSection()))
+        }
+        if (hasAppInspectTools) {
+            add(AgentMessage.system(APP_INSPECT_SECTION))
         }
         roleplayContext?.personaMessage()?.let(::add)
         buildMemorySystemMessage(memoryContext, writable = roleplayContext == null)?.let(::add)
@@ -292,6 +297,22 @@ internal object AgentPromptBuilder {
             appendLine("</gui>")
         }
 
+        if (roleplayContext == null) {
+            appendLine()
+            appendLine("<rich_rendering>")
+            appendLine("- 客户端支持聊天内富渲染，仅在确实提升直观度或用户要求时使用，禁止编造不存在的图片或视频 URL：独立成行的 Markdown 图片 `![说明](公开URL或手机本地图片路径)` 渲染为图卡并支持全屏查看。")
+            appendLine("- 多图展示用 `eta-gallery` 代码块（JSON：`{\"title\":\"...\",\"subtitle\":\"...\",\"badge\":\"...\",\"layout\":\"stack|grid\",\"items\":[{\"url\":\"...\",\"fallback_url\":\"...\",\"referer\":\"...\",\"title\":\"...\",\"author\":\"...\",\"meta\":\"...\",\"caption\":\"...\"}]}`；搜图或推荐插画建议 `layout:\"stack\"` 扇形层叠画廊，`url` 支持公开 `https://` 链接与手机本地图片路径）。")
+            appendLine("- 数据可视化用 `eta-chart`（`type`: `bar`/`line`/`donut`、`labels`、`series:[{\"name\",\"values\":[]}]`、`slices:[{\"label\",\"value\"}]`）；阶段进度用 `eta-task`；参数收集或直跳卡片用 `eta-ui`（含 `link` 跳转控件，支持网页及 `pinduoduo://` 等第三方 App 自定义 scheme）；可编辑长文用 `eta-doc`；流程图用 `mermaid`。")
+            appendLine("- 视频播放用 `eta-video`（JSON：`{\"url\":\"公开视频直链(.mp4/.webm/.m3u8)或手机本地视频路径\",\"title\":\"...\",\"subtitle\":\"...\",\"poster\":\"...\",\"duration\":120}`，支持聊天内直接播放与全屏预览）。")
+            if (visibleToolNames == null || "update_task_list" in visibleToolNames) {
+                appendLine("- 执行包含 3 步及以上的复杂多步骤工具任务时，先调用 `update_task_list` 建立待办清单并在关键节点更新步骤状态，让用户能在底部实时进度条跟踪进展。")
+            }
+            if (visibleToolNames == null || "ask_user_question" in visibleToolNames) {
+                appendLine("- 多个可行方案分歧或需用户澄清偏好才能拍板时，调用 `ask_user_question` 弹出交互式选择框（客户端自动附带 A/B/C 编号与「其他」手填项，请勿自填字母前缀或「其他」项；简单是非可直接文字回复；调用后停止本轮工具循环等待用户提交）。")
+            }
+            appendLine("</rich_rendering>")
+        }
+
         appendLine()
         appendLine("<style>")
         if (roleplayContext == null) {
@@ -326,6 +347,7 @@ internal object AgentPromptBuilder {
         visibleToolNames: Set<String>?,
     ): String = buildString {
         val hasLocalSearch = config.browserTools && (visibleToolNames == null || "web_search" in visibleToolNames)
+        val hasImageSearch = config.browserTools && (visibleToolNames == null || "image_search" in visibleToolNames)
         val hasFetchUrl = config.browserTools && (visibleToolNames == null || "fetch_url" in visibleToolNames)
         val hasBrowserUse = config.browserTools && (visibleToolNames == null || "browser_use" in visibleToolNames)
         appendLine("<web_and_browser>")
@@ -333,6 +355,9 @@ internal object AgentPromptBuilder {
             appendLine("- 网页搜索使用当前 Provider 托管的 ${config.hostedWebSearchToolName}（服务端执行并返回来源，非本地函数工具）。")
         } else if (hasLocalSearch) {
             appendLine("- 公开网页检索使用本地 web_search，需核对全文再调 fetch_url。")
+        }
+        if (hasImageSearch) {
+            appendLine("- 搜索网络图片、插画、壁纸或图集时优先调用 image_search 一步获取可用图片直链、referer 与兜底缩略图（搜索 Pixiv 可设 source=\"pixiv\")，并直接通过 `eta-gallery` 渲染，无需反复打开外部 App 截屏。")
         }
         when {
             hasFetchUrl && hasBrowserUse ->
@@ -345,6 +370,11 @@ internal object AgentPromptBuilder {
         appendLine("- 引用来源时附标题与原始 URL 的 Markdown 链接；遇验证码、限流或截断如实说明。")
         appendLine("</web_and_browser>")
     }.trim()
+
+    private const val APP_INSPECT_SECTION =
+        "应用运行时透视工具 app_inspect 已开启（Root 只读、零注入）：当无障碍节点为空/疑似反无障碍页面，" +
+            "或需要不翻页快速提取当前列表已加载条目（含配图/链接 URL）时，" +
+            "优先调用 app_inspect(action=\"view_tree\" / \"extract_list\")。"
 
     private fun buildSubagentSection(): String = buildString {
         appendLine("<subagent>")

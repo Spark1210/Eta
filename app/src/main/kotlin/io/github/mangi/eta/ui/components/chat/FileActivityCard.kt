@@ -51,6 +51,8 @@ import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.terminal.files.DiffLine
 import io.github.mangi.eta.agent.terminal.files.DiffLineKind
 import io.github.mangi.eta.agent.terminal.files.FileActivityPayload
+import io.github.mangi.eta.data.model.ChatBackgroundType
+import io.github.mangi.eta.data.model.ChatMessageSurfaceStyle
 import io.github.mangi.eta.ui.app.LocalAppearanceSettings
 import io.github.mangi.eta.ui.components.ChoiceChip
 import io.github.mangi.eta.ui.components.EtaMonospace
@@ -228,6 +230,21 @@ internal fun FileActivityInlineCard(
     }
 
     val colors = MiuixTheme.colorScheme
+    val chatBg = LocalAppearanceSettings.current.chatBackground
+    val isDark = colors.surface.luminance() < 0.5f
+    val inlineSurface = when {
+        chatBg.type == ChatBackgroundType.NONE -> colors.surfaceContainer
+        chatBg.surfaceStyle == ChatMessageSurfaceStyle.TRANSLUCENT_CARD ->
+            colors.surfaceContainer.copy(alpha = (chatBg.cardAlpha * 0.92f).coerceIn(0.68f, 0.94f))
+        chatBg.surfaceStyle == ChatMessageSurfaceStyle.TRANSPARENT ->
+            colors.surfaceContainer.copy(alpha = if (isDark) 0.86f else 0.90f)
+        else -> colors.surfaceContainer
+    }
+    val inlineBorder = when {
+        chatBg.type != ChatBackgroundType.NONE && chatBg.surfaceStyle == ChatMessageSurfaceStyle.TRANSLUCENT_CARD ->
+            if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
+        else -> colors.outline.copy(alpha = 0.45f)
+    }
     val headerLabel = remember(payload.path, payload.query) {
         when {
             payload.path.isNotBlank() -> compactDisplayPath(payload.path, maxChars = 44)
@@ -240,12 +257,12 @@ internal fun FileActivityInlineCard(
         modifier = modifier
             .fillMaxWidth()
             .squircleSurface(
-                color = colors.surfaceContainer,
+                color = inlineSurface,
                 cornerRadius = 12.dp,
             )
             .squircleBorder(
                 width = 0.5.dp,
-                color = colors.outline.copy(alpha = 0.45f),
+                color = inlineBorder,
                 cornerRadius = 12.dp,
             ),
     ) {

@@ -233,6 +233,7 @@ internal fun ContextUsageStatsPopoverPopup(
     canCompact: Boolean,
     onCompact: () -> Unit,
     onDismissRequest: () -> Unit,
+    onOpenTokenUsageDashboard: (() -> Unit)? = null,
     show: Boolean = true,
     anchor: GlassPopupAnchor? = null,
     anchorContent: (@Composable () -> Unit)? = null,
@@ -254,7 +255,7 @@ internal fun ContextUsageStatsPopoverPopup(
     }
 
     // GlassTransformPopup 内部 GlassPopupColumn 仅采样前 8 个直接子节点的固有高度；
-    // 整张统计卡包成单一 Column，避免末尾「压缩上下文」按钮落到第 9 个子节点而被漏算裁切。
+    // 整张统计卡包成单一 Column，避免末尾「压缩上下文」与「用量监控」按钮落到第 9 个子节点而被漏算裁切。
     val body: @Composable ColumnScope.() -> Unit = {
         Column(modifier = Modifier.fillMaxWidth()) {
             StatsSectionHeader(
@@ -425,6 +426,21 @@ internal fun ContextUsageStatsPopoverPopup(
                     cornerRadius = 17.dp,
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     insideMargin = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (onOpenTokenUsageDashboard != null) {
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    text = stringResource(R.string.token_usage_open_dashboard),
+                    onClick = {
+                        onDismissRequest()
+                        onOpenTokenUsageDashboard()
+                    },
+                    minWidth = 0.dp,
+                    minHeight = 32.dp,
+                    cornerRadius = 16.dp,
+                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

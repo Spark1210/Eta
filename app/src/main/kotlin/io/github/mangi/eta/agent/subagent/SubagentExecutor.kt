@@ -287,6 +287,23 @@ internal class SubagentExecutor(
             val scopedDelegate = scopedToolsFactory(subagentId, childController, resourceScope)
             val guardedToolExecutor = AgentModelClient.ToolExecutor { subCall ->
                 childController.throwIfCancelled()
+                // Flat 的交互式提问、任务清单与插件工具属于主会话：子分身调用会暂停父运行、
+                // 污染主界面进度或绕过插件安装确认，统一在此拦截并交回主 Agent。
+                if (subCall.name == "ask_user_question" ||
+                    subCall.name == "update_task_list" ||
+                    subCall.name.startsWith("plugin_")
+                ) {
+                    return@ToolExecutor AgentModelClient.ToolResult(
+                        content = JSONObject()
+                            .put("ok", false)
+                            .put("code", "MAIN_AGENT_ONLY")
+                            .put(
+                                "message",
+                                "工具 ${subCall.name} 属于主会话专属能力，子智能体不可调用；请在最终汇报中交由主 Agent 处理。",
+                            )
+                            .toString(),
+                    )
+                }
                 when (
                     val decision = SubagentToolGuard.evaluate(
                         toolName = subCall.name,

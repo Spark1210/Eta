@@ -16,7 +16,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -43,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -63,6 +66,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -88,7 +92,6 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Close1
@@ -222,8 +225,8 @@ internal fun AgentOverlayCapsule(
         )
     }
 
-    val surfaceBg = MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f)
-    val borderBase = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.09f)
+    // Flat 浮窗表面样式（液态玻璃填充/光泽/描边/阴影）叠加在上游空间多态容器上。
+    val surfaceStyle = rememberAgentOverlaySurfaceStyle()
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 展开态全屏微暗环境遮罩：点击舞台外任意空白区域平滑飞回停靠点。
@@ -282,14 +285,19 @@ internal fun AgentOverlayCapsule(
                         spatialState.anchor is OverlayAnchor.TopCenter && exp < 0.1f -> TransformOrigin(0.5f, 0f)
                         else -> TransformOrigin(0.5f, 0.5f)
                     }
-                    val elevationDp = lerp(10.dp, 3.dp, peek)
+                    val elevationDp = lerp(surfaceStyle.capsuleShadowElevation, 3.dp, peek)
                     shadowElevation = elevationDp.toPx()
-                    ambientShadowColor = accent
-                    spotShadowColor = accent
+                    ambientShadowColor = surfaceStyle.capsuleShadowColor
+                    spotShadowColor = surfaceStyle.capsuleShadowColor
                     shape = vesselShape
                     clip = true
                 }
-                .background(surfaceBg)
+                .background(surfaceStyle.capsuleFill)
+                .then(
+                    surfaceStyle.capsuleSheenBrush?.let { sheen ->
+                        Modifier.background(sheen)
+                    } ?: Modifier,
+                )
                 .drawWithContent {
                     drawContent()
                     val outline = vesselShape.createOutline(size, layoutDirection, this)
@@ -297,8 +305,8 @@ internal fun AgentOverlayCapsule(
                         val path = Path().apply { addRoundRect(outline.roundRect) }
                         drawPath(
                             path = path,
-                            color = borderBase,
-                            style = Stroke(width = 0.75.dp.toPx()),
+                            brush = surfaceStyle.capsuleBorderBrush,
+                            style = Stroke(width = surfaceStyle.capsuleBorderWidth.toPx()),
                         )
                     }
                 }
@@ -772,12 +780,19 @@ private fun ThoughtLine(thought: String) {
 
 @Composable
 private fun CapsuleAction(icon: VariableSymbol, label: String, tint: Color, onClick: () -> Unit) {
-    IconButton(
-        onClick = onClick,
-        backgroundColor = MiuixTheme.colorScheme.surfaceContainerHigh,
-        minWidth = 39.dp,
-        minHeight = 34.dp,
-        cornerRadius = 17.dp,
+    val surfaceStyle = rememberAgentOverlaySurfaceStyle()
+    val actionShape = RoundedCornerShape(17.dp)
+    Box(
+        modifier = Modifier
+            .size(width = 40.dp, height = 34.dp)
+            .clip(actionShape)
+            .background(surfaceStyle.controlFill, actionShape)
+            .border(0.6.dp, surfaceStyle.controlBorderColor, actionShape)
+            .clickable(
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
         Icon(
             painter = rememberSymbolPainter(icon),

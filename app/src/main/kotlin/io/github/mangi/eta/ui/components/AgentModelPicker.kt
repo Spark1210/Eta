@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,8 +47,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -64,7 +68,16 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.eta.R
+import io.github.mangi.eta.data.model.ChatBackgroundType
+import io.github.mangi.eta.data.model.ChatChromeStyle
+import io.github.mangi.eta.data.model.ReasoningEffort
+import io.github.mangi.eta.ui.app.LocalAppearanceSettings
 import io.github.mangi.eta.ui.app.LocalGlassPageBackdrop
+import io.github.mangi.eta.ui.components.chat.shell.ChatShellMode
+import io.github.mangi.eta.ui.components.chat.shell.LocalChatShellMode
+import io.github.mangi.eta.ui.components.chat.shell.rememberFlatChatPalette
+import io.github.mangi.eta.ui.components.chat.shell.resolveFlatChromeBorderBrush
+import io.github.mangi.eta.ui.components.chat.shell.resolveFlatChromeFillAlpha
 import io.github.mangi.eta.ui.model.AgentModelOptionUi
 import io.github.mangi.eta.ui.model.AgentModelPickerUiState
 import io.github.mangi.eta.ui.model.filterGroups
@@ -93,8 +106,11 @@ import top.yukonga.miuix.kmp.icon.symbol.Router
 import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.material.GlassDefaults
+import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
+import top.yukonga.miuix.kmp.material.GlassMaterials
 import top.yukonga.miuix.kmp.material.GlassShadows
 import top.yukonga.miuix.kmp.material.GlassShape
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -114,6 +130,9 @@ internal fun AgentTopBarChatHeader(
     onOpenCharacter: () -> Unit,
     modifier: Modifier = Modifier,
     backdrop: Backdrop? = LocalGlassPageBackdrop.current,
+    reasoningEffort: ReasoningEffort = ReasoningEffort.DEFAULT,
+    availableReasoningEfforts: List<ReasoningEffort> = emptyList(),
+    onReasoningEffortChange: (ReasoningEffort) -> Unit = {},
 ) {
     var showPopup by remember { mutableStateOf(false) }
     var showSheet by remember { mutableStateOf(false) }
@@ -129,7 +148,13 @@ internal fun AgentTopBarChatHeader(
     }
 
     val currentModel = selected?.displayName ?: stringResource(R.string.model_not_selected)
-    val switchModelDescription = stringResource(R.string.model_switch_current, currentModel)
+    val showReasoningControl = availableReasoningEfforts.size > 1
+    val displayModelWithEffort = if (showReasoningControl) {
+        "$currentModel · ${reasoningEffort.shortLabel()}"
+    } else {
+        currentModel
+    }
+    val switchModelDescription = stringResource(R.string.model_switch_current, displayModelWithEffort)
     val popupAnchor = rememberGlassPopupAnchor()
     val isDark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
     val ink = MiuixTheme.colorScheme.onSurface.copy(alpha = 1f)
@@ -137,6 +162,64 @@ internal fun AgentTopBarChatHeader(
     val chevronColor = ink.copy(alpha = if (isDark) 0.46f else 0.42f)
     val interactionSource = remember { MutableInteractionSource() }
     val resolvedBackdrop = backdrop ?: LocalGlassPageBackdrop.current
+    val pageBackdrop = resolvedBackdrop
+    val appearance = LocalAppearanceSettings.current
+    val chatBg = appearance.chatBackground
+    val isFlatMode = LocalChatShellMode.current == ChatShellMode.FlatMinimal
+    val useLiquidGlassPill = isFlatMode &&
+        appearance.chatChromeStyle == ChatChromeStyle.LIQUID_GLASS &&
+        pageBackdrop != null &&
+        isRuntimeShaderSupported()
+    val hasCustomBg = isFlatMode && chatBg.type != ChatBackgroundType.NONE
+    val useFloatingTitleShadow = isFlatMode && !useLiquidGlassPill && chatBg.type == ChatBackgroundType.CUSTOM_IMAGE
+    val headerTextShadow = if (useFloatingTitleShadow) {
+        Shadow(
+            color = if (isDark) Color.Black.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.72f),
+            blurRadius = 8f,
+        )
+    } else {
+        null
+    }
+    val liquidPillShape = remember { GlassShape(22.dp) }
+    // Flat 自定义壁纸下新会话胶囊用实色填充而非玻璃，避免与壁纸糊成一片；
+    // 胶囊本体与弹窗 anchorContent 共用同一背景，保证交叉淡变不闪烁。
+    val flatCapsuleBackground: Modifier? = if (!useLiquidGlassPill && hasCustomBg) {
+        val palette = rememberFlatChatPalette()
+        val fillColor = palette.surfaceElevated.copy(alpha = resolveFlatChromeFillAlpha(chatBg, palette.isDark))
+        val shadowColor = palette.shadowColor.copy(alpha = palette.shadowColor.alpha * 0.5f)
+        Modifier
+            .shadow(
+                elevation = if (palette.isDark) 1.dp else 1.5.dp,
+                shape = CircleShape,
+                ambientColor = shadowColor,
+                spotColor = shadowColor,
+            )
+            .clip(CircleShape)
+            .background(fillColor, CircleShape)
+            .border(0.75.dp, resolveFlatChromeBorderBrush(palette, hasCustomBg = true), CircleShape)
+    } else {
+        null
+    }
+    val headerPillModifier = if (useLiquidGlassPill) {
+        Modifier
+            .clip(RoundedCornerShape(22.dp))
+            .glassPanel(
+                backdrop = pageBackdrop,
+                shape = liquidPillShape,
+                style = GlassDefaults.style(isDark),
+                material = GlassMaterials.puredThinGlass(isDark),
+                stroke = GlassEdgeStrokes.forTheme(
+                    isDark = isDark,
+                    light = GlassEdgeStrokes.SmallLight,
+                    dark = GlassEdgeStrokes.SmallDark,
+                ),
+                shadow = GlassShadows.Float,
+                shading = false,
+            )
+            .padding(horizontal = 14.dp, vertical = 5.dp)
+    } else {
+        Modifier
+    }
 
     val triggerModelPicker: () -> Unit = {
         if (canTriggerPicker) {
@@ -158,7 +241,10 @@ internal fun AgentTopBarChatHeader(
                 } else {
                     Color.Black.copy(alpha = 0.08f)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = headerPillModifier,
+                ) {
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -208,6 +294,7 @@ internal fun AgentTopBarChatHeader(
                                 fontSize = 15.5.sp,
                                 lineHeight = 19.sp,
                                 fontWeight = FontWeight.SemiBold,
+                                shadow = headerTextShadow,
                             ),
                             color = MiuixTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -215,24 +302,49 @@ internal fun AgentTopBarChatHeader(
                         )
                         ModelSubtitleRow(
                             selected = selected,
-                            modelName = currentModel,
+                            modelName = displayModelWithEffort,
                             textColor = subtitleColor,
                             chevronColor = chevronColor,
                             showChevron = enabled,
+                            textShadow = headerTextShadow,
                         )
                     }
                 }
             }
 
             !conversationTitle.isNullOrBlank() -> {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
+                val pillCorner = if (useLiquidGlassPill) 22.dp else 12.dp
+                val pillContainerModifier = if (useLiquidGlassPill) {
+                    Modifier
                         .glassPopupAnchor(
                             anchor = popupAnchor,
-                            cornerRadius = 12.dp,
+                            cornerRadius = pillCorner,
                         )
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(pillCorner))
+                        .glassPanel(
+                            backdrop = pageBackdrop,
+                            shape = liquidPillShape,
+                            style = GlassDefaults.style(isDark),
+                            material = GlassMaterials.puredThinGlass(isDark),
+                            stroke = GlassEdgeStrokes.forTheme(
+                                isDark = isDark,
+                                light = GlassEdgeStrokes.SmallLight,
+                                dark = GlassEdgeStrokes.SmallDark,
+                            ),
+                            shadow = GlassShadows.Float,
+                            shading = false,
+                        )
+                } else {
+                    Modifier
+                        .glassPopupAnchor(
+                            anchor = popupAnchor,
+                            cornerRadius = pillCorner,
+                        )
+                        .clip(RoundedCornerShape(pillCorner))
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = pillContainerModifier
                         .glassPress(interactionSource, enabled = enabled)
                         .clickable(
                             interactionSource = interactionSource,
@@ -242,7 +354,10 @@ internal fun AgentTopBarChatHeader(
                             onClick = triggerModelPicker,
                         )
                         .semantics { contentDescription = switchModelDescription }
-                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                        .padding(
+                            horizontal = if (useLiquidGlassPill) 18.dp else 10.dp,
+                            vertical = if (useLiquidGlassPill) 5.dp else 3.dp,
+                        ),
                 ) {
                     Text(
                         text = conversationTitle,
@@ -250,6 +365,7 @@ internal fun AgentTopBarChatHeader(
                             fontSize = 15.5.sp,
                             lineHeight = 19.sp,
                             fontWeight = FontWeight.SemiBold,
+                            shadow = headerTextShadow,
                         ),
                         color = MiuixTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -257,10 +373,11 @@ internal fun AgentTopBarChatHeader(
                     )
                     ModelSubtitleRow(
                         selected = selected,
-                        modelName = currentModel,
+                        modelName = displayModelWithEffort,
                         textColor = subtitleColor,
                         chevronColor = chevronColor,
                         showChevron = enabled,
+                        textShadow = headerTextShadow,
                     )
                 }
             }
@@ -289,7 +406,8 @@ internal fun AgentTopBarChatHeader(
                     NewConversationModelPill(
                         backdrop = resolvedBackdrop,
                         selected = selected,
-                        modelName = currentModel,
+                        modelName = displayModelWithEffort,
+                        flatCapsuleBackground = flatCapsuleBackground,
                         chevronColor = chevronColor,
                         showChevron = enabled,
                     )
@@ -312,9 +430,9 @@ internal fun AgentTopBarChatHeader(
                 anchor = popupAnchor,
                 backdrop = overlayBackdrop,
                 sizing = GlassPopupSizing(
-                    minWidth = ModelPopupWidth,
-                    maxWidth = 300.dp,
-                    maxHeight = 380.dp,
+                    minWidth = if (showReasoningControl) 288.dp else ModelPopupWidth,
+                    maxWidth = 320.dp,
+                    maxHeight = 420.dp,
                 ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 anchorContent = {
@@ -335,7 +453,7 @@ internal fun AgentTopBarChatHeader(
                                 )
                                 ModelSubtitleRow(
                                     selected = selected,
-                                    modelName = currentModel,
+                                    modelName = displayModelWithEffort,
                                     textColor = subtitleColor,
                                     chevronColor = chevronColor,
                                     showChevron = enabled,
@@ -360,7 +478,7 @@ internal fun AgentTopBarChatHeader(
                                 )
                                 ModelSubtitleRow(
                                     selected = selected,
-                                    modelName = currentModel,
+                                    modelName = displayModelWithEffort,
                                     textColor = subtitleColor,
                                     chevronColor = chevronColor,
                                     showChevron = enabled,
@@ -371,7 +489,8 @@ internal fun AgentTopBarChatHeader(
                             NewConversationModelPill(
                                 backdrop = resolvedBackdrop,
                                 selected = selected,
-                                modelName = currentModel,
+                                modelName = displayModelWithEffort,
+                                flatCapsuleBackground = flatCapsuleBackground,
                                 chevronColor = chevronColor,
                                 showChevron = enabled,
                             )
@@ -398,6 +517,24 @@ internal fun AgentTopBarChatHeader(
                         )
                     }
                 }
+                if (showReasoningControl) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(
+                            horizontal = GlassPopupDefaults.DividerPaddingHorizontal,
+                            vertical = GlassPopupDefaults.DividerPaddingVertical,
+                        ),
+                        thickness = GlassPopupDefaults.DividerThickness,
+                    )
+                    ReasoningDepthBar(
+                        effort = reasoningEffort,
+                        options = availableReasoningEfforts,
+                        enabled = enabled,
+                        onSelect = onReasoningEffortChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
             }
         }
 
@@ -412,6 +549,9 @@ internal fun AgentTopBarChatHeader(
             key(sheetSession) {
                 ModelSheetContent(
                     state = state,
+                    reasoningEffort = reasoningEffort,
+                    availableReasoningEfforts = availableReasoningEfforts,
+                    onReasoningEffortChange = onReasoningEffortChange,
                     onModelSelected = { modelId ->
                         showSheet = false
                         onModelSelected(modelId)
@@ -508,6 +648,7 @@ private fun NewConversationModelPill(
     chevronColor: Color,
     showChevron: Boolean,
     modifier: Modifier = Modifier,
+    flatCapsuleBackground: Modifier? = null,
 ) {
     val pillShape = remember { GlassShape(20.dp) }
     Row(
@@ -515,17 +656,19 @@ private fun NewConversationModelPill(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .heightIn(min = 40.dp)
-            .glassPanel(
-                backdrop = backdrop,
-                shape = pillShape,
-                style = GlassDefaults.Style,
-                material = GlassTopAppBarDefaults.buttonMaterial(),
-                stroke = GlassTopAppBarDefaults.buttonStroke(),
-                shadow = GlassShadows.Float,
-                shading = false,
-                fallback = Modifier
-                    .clip(CircleShape)
-                    .background(GlassTopAppBarDefaults.buttonFill()),
+            .then(
+                flatCapsuleBackground ?: Modifier.glassPanel(
+                    backdrop = backdrop,
+                    shape = pillShape,
+                    style = GlassDefaults.Style,
+                    material = GlassTopAppBarDefaults.buttonMaterial(),
+                    stroke = GlassTopAppBarDefaults.buttonStroke(),
+                    shadow = GlassShadows.Float,
+                    shading = false,
+                    fallback = Modifier
+                        .clip(CircleShape)
+                        .background(GlassTopAppBarDefaults.buttonFill()),
+                ),
             )
             .padding(start = 13.dp, end = if (showChevron) 10.dp else 14.dp, top = 8.dp, bottom = 8.dp),
     ) {
@@ -545,7 +688,7 @@ private fun NewConversationModelPill(
             color = MiuixTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 180.dp),
+            modifier = Modifier.widthIn(max = 212.dp),
         )
         if (showChevron) {
             Spacer(modifier = Modifier.width(2.dp))
@@ -566,6 +709,7 @@ private fun ModelSubtitleRow(
     textColor: Color,
     chevronColor: Color,
     showChevron: Boolean,
+    textShadow: Shadow? = null,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -582,6 +726,7 @@ private fun ModelSubtitleRow(
             style = MiuixTheme.textStyles.footnote2.copy(
                 fontSize = 11.5.sp,
                 lineHeight = 14.sp,
+                shadow = textShadow,
             ),
             color = textColor,
             maxLines = 1,
@@ -625,12 +770,18 @@ private sealed interface ModelSheetEntry {
 @Composable
 private fun ModelSheetContent(
     state: AgentModelPickerUiState,
+    reasoningEffort: ReasoningEffort? = null,
+    availableReasoningEfforts: List<ReasoningEffort> = emptyList(),
+    onReasoningEffortChange: (ReasoningEffort) -> Unit = {},
     onModelSelected: (String) -> Unit,
 ) {
     ModelPickerSheetContent(
         pickerState = state,
         selectedModelId = state.selectedModel?.id,
         followOption = null,
+        reasoningEffort = reasoningEffort,
+        availableReasoningEfforts = availableReasoningEfforts,
+        onReasoningEffortChange = onReasoningEffortChange,
         onSelectModel = { modelId ->
             if (modelId != null) onModelSelected(modelId)
         },
@@ -643,6 +794,9 @@ internal fun ModelPickerSheetContent(
     selectedModelId: String?,
     followOption: ModelPickerFollowOption?,
     onSelectModel: (String?) -> Unit,
+    reasoningEffort: ReasoningEffort? = null,
+    availableReasoningEfforts: List<ReasoningEffort> = emptyList(),
+    onReasoningEffortChange: (ReasoningEffort) -> Unit = {},
 ) {
     var query by remember { mutableStateOf("") }
     var providerFilter by remember { mutableStateOf<String?>(null) }
@@ -769,6 +923,118 @@ internal fun ModelPickerSheetContent(
                         sourceType = entry.model.providerSourceType,
                         selected = entry.model.id == effectiveSelectedId,
                         onClick = { select(entry.model.id) },
+                    )
+                }
+            }
+        }
+        if (reasoningEffort != null && availableReasoningEfforts.size > 1) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                thickness = 0.5.dp,
+            )
+            ReasoningDepthBar(
+                effort = reasoningEffort,
+                options = availableReasoningEfforts,
+                enabled = true,
+                onSelect = onReasoningEffortChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ReasoningEffort.shortLabel(): String = when (this) {
+    ReasoningEffort.OFF -> stringResource(R.string.flat_reasoning_short_off)
+    ReasoningEffort.DEFAULT -> stringResource(R.string.flat_reasoning_short_default)
+    ReasoningEffort.MINIMAL -> stringResource(R.string.flat_reasoning_short_minimal)
+    ReasoningEffort.LOW -> stringResource(R.string.flat_reasoning_short_low)
+    ReasoningEffort.MEDIUM -> stringResource(R.string.flat_reasoning_short_medium)
+    ReasoningEffort.HIGH -> stringResource(R.string.flat_reasoning_short_high)
+    ReasoningEffort.XHIGH -> stringResource(R.string.flat_reasoning_short_xhigh)
+    ReasoningEffort.MAX -> stringResource(R.string.flat_reasoning_short_max)
+}
+
+/**
+ * DSH 同款底部思考深度分段条：浅灰轨道 + 白色高对比选中胶囊，点选即时切换。
+ */
+@Composable
+private fun ReasoningDepthBar(
+    effort: ReasoningEffort,
+    options: List<ReasoningEffort>,
+    enabled: Boolean,
+    onSelect: (ReasoningEffort) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = rememberFlatChatPalette()
+    val trackColor = if (palette.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f)
+    val trackShape = RoundedCornerShape(14.dp)
+    val chipShape = RoundedCornerShape(11.dp)
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.flat_reasoning_depth_title),
+            style = MiuixTheme.textStyles.footnote1.copy(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            color = palette.textSecondary,
+        )
+        val useScrollable = options.size > 6
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(trackShape)
+                .background(trackColor, trackShape)
+                .then(if (useScrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEach { option ->
+                val selected = option == effort
+                val chipModifier = if (useScrollable) {
+                    Modifier.widthIn(min = 48.dp)
+                } else {
+                    Modifier.weight(1f)
+                }
+                Box(
+                    modifier = chipModifier
+                        .then(
+                            if (selected) {
+                                Modifier
+                                    .shadow(
+                                        elevation = if (palette.isDark) 1.dp else 2.dp,
+                                        shape = chipShape,
+                                        ambientColor = palette.shadowColor,
+                                        spotColor = palette.shadowColor,
+                                    )
+                                    .clip(chipShape)
+                                    .background(palette.surfaceElevated, chipShape)
+                            } else {
+                                Modifier.clip(chipShape)
+                            },
+                        )
+                        .clickable(enabled = enabled) {
+                            onSelect(option)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = option.shortLabel(),
+                        style = MiuixTheme.textStyles.footnote2.copy(
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (selected) palette.textPrimary else palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

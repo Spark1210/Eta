@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -35,12 +36,16 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
+import io.github.mangi.eta.data.model.ChatBackgroundType
+import io.github.mangi.eta.data.model.ChatChromeStyle
+import io.github.mangi.eta.data.model.ReasoningEffort
 import io.github.mangi.eta.data.model.TtsProvider
 import io.github.mangi.eta.data.repository.SpeechSettingsRepository
 import io.github.mangi.eta.ui.components.AdaptiveTopAppBar
 import io.github.mangi.eta.ui.components.AgentTopBarChatHeader
 import io.github.mangi.eta.ui.components.ChatImagePreviewHost
 import io.github.mangi.eta.ui.components.pane.ConversationPaneState
+import io.github.mangi.eta.ui.components.chat.shell.ChatBackgroundLayer
 import io.github.mangi.eta.ui.components.pane.ConversationSidePaneScaffold
 import io.github.mangi.eta.ui.components.LocalChatImagePreviewer
 import io.github.mangi.eta.ui.components.RoleplayChatUi
@@ -52,6 +57,11 @@ import io.github.mangi.eta.ui.components.currentGlassOverlayBackdrop
 import io.github.mangi.eta.ui.components.progressiveTopBarBackdrop
 import io.github.mangi.eta.ui.components.rememberGlassBackdrop
 import io.github.mangi.eta.ui.layout.DockedConversationPaneMinWidth
+import io.github.mangi.eta.ui.components.chat.shell.ChatShellMode
+import io.github.mangi.eta.ui.components.chat.shell.FlatCircleIconButton
+import io.github.mangi.eta.ui.components.chat.shell.FlatTopBarContainer
+import io.github.mangi.eta.ui.components.chat.shell.LocalChatShellMode
+import io.github.mangi.eta.ui.components.chat.shell.rememberFlatChatPalette
 import io.github.mangi.eta.ui.layout.rememberIsWideScreen
 import io.github.mangi.eta.ui.layout.rememberWindowWidthDp
 import io.github.mangi.eta.ui.model.AgentModelPickerUiState
@@ -83,6 +93,7 @@ import top.yukonga.miuix.kmp.icon.symbol.NewMessage
 import top.yukonga.miuix.kmp.icon.symbol.Sidebar
 import top.yukonga.miuix.kmp.icon.symbol.VolumeOff
 import top.yukonga.miuix.kmp.icon.symbol.VolumeUp
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.runtime.getValue
@@ -113,6 +124,7 @@ internal fun AgentAppShell(
     onConversationExport: (ConversationSummaryUi) -> Unit,
     onConversationDelete: (ConversationSummaryUi) -> Unit,
     onConversationsDelete: (List<ConversationSummaryUi>, () -> Unit) -> Unit = { _, _ -> },
+    onConversationsBatchDelete: (List<String>) -> Unit = {},
     onCreateProject: () -> Unit = {},
     onProjectNewConversation: (String) -> Unit = {},
     onProjectEdit: (String) -> Unit = {},
@@ -121,6 +133,10 @@ internal fun AgentAppShell(
     onConversationMoveToProject: (ConversationSummaryUi) -> Unit = {},
     onConversationRemoveFromProject: (ConversationSummaryUi) -> Unit = {},
     onConversationsMoveToProject: (List<ConversationSummaryUi>, () -> Unit) -> Unit = { _, _ -> },
+    onOpenTools: () -> Unit = {},
+    onOpenSkills: () -> Unit = {},
+    onOpenCharacters: () -> Unit = {},
+    activeModelLabel: String? = null,
     onOpenScheduledTasks: () -> Unit = {},
     onOpenPermissions: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -129,8 +145,12 @@ internal fun AgentAppShell(
     homeTitle: String? = null,
     homeCharacter: RoleplayChatUi? = null,
     homeModelPickerState: AgentModelPickerUiState? = null,
+    homeReasoningEffort: ReasoningEffort = ReasoningEffort.DEFAULT,
+    homeAvailableReasoningEfforts: List<ReasoningEffort> = emptyList(),
+    onHomeReasoningEffortChange: (ReasoningEffort) -> Unit = {},
     isHomeStreaming: Boolean = false,
     hasPermissionAttention: Boolean = false,
+    hasUpdateAttention: Boolean = false,
     onHomeModelSelected: (String) -> Unit = {},
     onOpenCharacter: () -> Unit = {},
     onHomeNewConversationInContext: (() -> Unit)? = null,
@@ -158,12 +178,44 @@ internal fun AgentAppShell(
     }
 
     val pageContent: @Composable () -> Unit = {
+        val shellMode = LocalChatShellMode.current
+        val appearance = LocalAppearanceSettings.current
+        val chatBg = appearance.chatBackground
+        val useFlatHomeShell = currentRoute is AppRoute.Home && shellMode == ChatShellMode.FlatMinimal
+        val hasCustomHomeBg = useFlatHomeShell && chatBg.type != ChatBackgroundType.NONE
+        val useLiquidGlassHome = useFlatHomeShell &&
+            appearance.chatChromeStyle == ChatChromeStyle.LIQUID_GLASS &&
+            isRuntimeShaderSupported()
         // 首页顶栏高度固定，不参与折叠；未绑定顶栏的滚动行为会吞掉聊天列表的单向滑动。
         val scrollBehavior = if (currentRoute is AppRoute.Home) null else MiuixScrollBehavior()
-        val pageBackdrop = rememberGlassBackdrop()
+        val flatPalette = if (useFlatHomeShell) rememberFlatChatPalette() else null
+        val pageBackdrop = when {
+            useLiquidGlassHome -> rememberGlassBackdrop(
+                containerColor = if (hasCustomHomeBg) Color.Transparent else flatPalette!!.pageBackground,
+            )
+            useFlatHomeShell -> null
+            else -> rememberGlassBackdrop()
+        }
+        val wallpaperBackdrop = if (useLiquidGlassHome && hasCustomHomeBg) {
+            rememberGlassBackdrop(containerColor = Color.Transparent)
+        } else {
+            null
+        }
         val horizontalCutoutSides = LocalHorizontalCutoutSides.current
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (hasCustomHomeBg && !useLiquidGlassHome) {
+                ChatBackgroundLayer(
+                    settings = chatBg,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = when {
+                    hasCustomHomeBg -> Color.Transparent
+                    useFlatHomeShell -> flatPalette!!.pageBackground
+                    else -> MiuixTheme.colorScheme.background
+                },
             contentWindowInsets = WindowInsets.safeDrawing.only(
                 WindowInsetsSides.Top + horizontalCutoutSides,
             ),
@@ -174,6 +226,8 @@ internal fun AgentAppShell(
                         isCurrentRoute = isCurrentRoute,
                         scrollBehavior = scrollBehavior,
                         backdrop = pageBackdrop,
+                        useLiquidGlassHome = useLiquidGlassHome,
+                        hasCustomHomeBackground = hasCustomHomeBg,
                         onBack = onBack,
                         onOpenConversationPane = handleToggleConversationPane,
                         isDockedSidebarExpanded = isDockedMode && isDockedPaneExpanded,
@@ -183,6 +237,9 @@ internal fun AgentAppShell(
                         homeTitle = homeTitle,
                         homeCharacter = homeCharacter,
                         homeModelPickerState = homeModelPickerState,
+                        homeReasoningEffort = homeReasoningEffort,
+                        homeAvailableReasoningEfforts = homeAvailableReasoningEfforts,
+                        onHomeReasoningEffortChange = onHomeReasoningEffortChange,
                         isHomeStreaming = isHomeStreaming,
                         onHomeModelSelected = onHomeModelSelected,
                         onOpenCharacter = onOpenCharacter,
@@ -191,7 +248,10 @@ internal fun AgentAppShell(
                 }
             },
         ) { padding ->
-            CompositionLocalProvider(LocalGlassPageBackdrop provides pageBackdrop) {
+            CompositionLocalProvider(
+                LocalGlassPageBackdrop provides pageBackdrop,
+                LocalChatWallpaperBackdrop provides wallpaperBackdrop,
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -201,9 +261,18 @@ internal fun AgentAppShell(
                             else Modifier,
                         ),
                 ) {
+                    if (hasCustomHomeBg && useLiquidGlassHome) {
+                        ChatBackgroundLayer(
+                            settings = chatBg,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .captureGlassBackdrop(wallpaperBackdrop),
+                        )
+                    }
                     content(padding)
                 }
             }
+        }
         }
     }
 
@@ -221,6 +290,7 @@ internal fun AgentAppShell(
                 onConversationExport = onConversationExport,
                 onConversationDelete = onConversationDelete,
                 onConversationsDelete = onConversationsDelete,
+                onConversationsBatchDelete = onConversationsBatchDelete,
                 onCreateProject = onCreateProject,
                 onProjectNewConversation = onProjectNewConversation,
                 onProjectEdit = onProjectEdit,
@@ -232,11 +302,16 @@ internal fun AgentAppShell(
                 onConversationsMoveToProject = onConversationsMoveToProject,
                 onOpenSettings = onOpenSettings,
                 onOpenModelProviders = onOpenModelProviders,
+                onOpenTools = onOpenTools,
+                onOpenSkills = onOpenSkills,
                 onOpenScheduledTasks = onOpenScheduledTasks,
+                onOpenCharacters = onOpenCharacters,
                 onOpenPermissions = onOpenPermissions,
+                activeModelLabel = activeModelLabel,
                 hasPermissionAttention = hasPermissionAttention,
                 dockedExpanded = isDockedPaneExpanded,
                 onToggleDocked = onToggleDockedPane,
+                hasUpdateAttention = hasUpdateAttention,
             ) {
                 pageContent()
             }
@@ -262,6 +337,8 @@ private fun AgentTopBar(
     isCurrentRoute: Boolean,
     scrollBehavior: ScrollBehavior?,
     backdrop: Backdrop?,
+    useLiquidGlassHome: Boolean,
+    hasCustomHomeBackground: Boolean,
     onBack: () -> Unit,
     onOpenConversationPane: () -> Unit,
     isDockedSidebarExpanded: Boolean,
@@ -271,6 +348,9 @@ private fun AgentTopBar(
     homeTitle: String?,
     homeCharacter: RoleplayChatUi?,
     homeModelPickerState: AgentModelPickerUiState?,
+    homeReasoningEffort: ReasoningEffort,
+    homeAvailableReasoningEfforts: List<ReasoningEffort>,
+    onHomeReasoningEffortChange: (ReasoningEffort) -> Unit,
     isHomeStreaming: Boolean,
     onHomeModelSelected: (String) -> Unit,
     onOpenCharacter: () -> Unit,
@@ -278,8 +358,33 @@ private fun AgentTopBar(
 ) {
     val isHome = route is AppRoute.Home
     if (isHome && homeModelPickerState != null) {
+        if (LocalChatShellMode.current == ChatShellMode.FlatMinimal && !(useLiquidGlassHome && backdrop != null)) {
+            FlatHomeTopBar(
+                isCurrentRoute = isCurrentRoute,
+                onOpenConversationPane = onOpenConversationPane,
+                isDockedSidebarExpanded = isDockedSidebarExpanded,
+                onNewConversation = onNewConversation,
+                onOpenTerminal = onOpenTerminal,
+                onOpenBrowser = onOpenBrowser,
+                onEditCurrentProject = onEditCurrentProject,
+            ) {
+                AgentTopBarChatHeader(
+                    conversationTitle = homeTitle,
+                    character = homeCharacter,
+                    state = homeModelPickerState,
+                    reasoningEffort = homeReasoningEffort,
+                    availableReasoningEfforts = homeAvailableReasoningEfforts,
+                    onReasoningEffortChange = onHomeReasoningEffortChange,
+                    isStreaming = isHomeStreaming,
+                    onModelSelected = onHomeModelSelected,
+                    onOpenCharacter = onOpenCharacter,
+                )
+            }
+            return
+        }
         HomeTopBar(
             backdrop = backdrop,
+            hasCustomBackground = hasCustomHomeBackground,
             isCurrentRoute = isCurrentRoute,
             onOpenConversationPane = onOpenConversationPane,
             isDockedSidebarExpanded = isDockedSidebarExpanded,
@@ -292,6 +397,9 @@ private fun AgentTopBar(
                 conversationTitle = homeTitle,
                 character = homeCharacter,
                 state = homeModelPickerState,
+                reasoningEffort = homeReasoningEffort,
+                availableReasoningEfforts = homeAvailableReasoningEfforts,
+                onReasoningEffortChange = onHomeReasoningEffortChange,
                 isStreaming = isHomeStreaming,
                 onModelSelected = onHomeModelSelected,
                 onOpenCharacter = onOpenCharacter,
@@ -312,11 +420,72 @@ private fun AgentTopBar(
 }
 
 @Composable
-private fun HomeTopBar(
-    backdrop: Backdrop?,
+private fun FlatHomeTopBar(
     isCurrentRoute: Boolean,
     onOpenConversationPane: () -> Unit,
     isDockedSidebarExpanded: Boolean,
+    onNewConversation: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onEditCurrentProject: (() -> Unit)? = null,
+    centerContent: @Composable () -> Unit,
+) {
+    val palette = rememberFlatChatPalette()
+    FlatTopBarContainer(palette = palette) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
+                .height(60.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures { }
+                }
+                .padding(horizontal = GlassTopAppBarDefaults.HorizontalPadding),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FlatCircleIconButton(
+                onClick = onOpenConversationPane,
+                adaptToChatBackground = true,
+                contentDescription = stringResource(R.string.action_conversation_history),
+                palette = palette,
+            ) {
+                Icon(
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Sidebar),
+                    modifier = Modifier.size(22.dp),
+                    tint = if (isDockedSidebarExpanded) MiuixTheme.colorScheme.primary else palette.textPrimary,
+                    contentDescription = null,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                centerContent()
+            }
+            TopBarOverflowMenu(
+                backdrop = null,
+                isCurrentRoute = isCurrentRoute,
+                onNewConversation = onNewConversation,
+                onOpenTerminal = onOpenTerminal,
+                onOpenBrowser = onOpenBrowser,
+                onEditCurrentProject = onEditCurrentProject,
+                useFlatTrigger = true,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeTopBar(
+    backdrop: Backdrop?,
+    hasCustomBackground: Boolean = false,
+    isCurrentRoute: Boolean,
+    onOpenConversationPane: () -> Unit,
+    isDockedSidebarExpanded: Boolean = false,
     onNewConversation: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenBrowser: () -> Unit,
@@ -335,7 +504,16 @@ private fun HomeTopBar(
         label = "HomeSidebarButtonTint",
     )
     val progressiveSource = progressiveTopBarBackdrop(backdrop)
-    val bandBrush = remember(surfaceColor) { GlassTopAppBarDefaults.bandBrush(surfaceColor) }
+    val bandBrush = remember(surfaceColor, hasCustomBackground) {
+        if (hasCustomBackground) {
+            androidx.compose.ui.graphics.Brush.verticalGradient(
+                0f to Color.Transparent,
+                1f to Color.Transparent,
+            )
+        } else {
+            GlassTopAppBarDefaults.bandBrush(surfaceColor)
+        }
+    }
     var backgroundCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val progressiveBackdrop = if (progressiveSource != null) {
         rememberLayerBackdrop(
@@ -361,6 +539,7 @@ private fun HomeTopBar(
         backgroundColor = surfaceColor,
         fallbackBrush = bandBrush,
         captureModifier = captureModifier,
+        scrimAlphaScale = if (hasCustomBackground) 0.55f else 1f,
     ) {
         Row(
             modifier = Modifier
@@ -392,7 +571,9 @@ private fun HomeTopBar(
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                centerContent(buttonBackdrop)
+                CompositionLocalProvider(LocalGlassPageBackdrop provides buttonBackdrop) {
+                    centerContent(buttonBackdrop)
+                }
             }
             TopBarOverflowMenu(
                 backdrop = buttonBackdrop,
@@ -414,6 +595,7 @@ private fun TopBarOverflowMenu(
     onOpenTerminal: () -> Unit,
     onOpenBrowser: () -> Unit,
     onEditCurrentProject: (() -> Unit)? = null,
+    useFlatTrigger: Boolean = false,
 ) {
     var showMenu by remember { mutableStateOf(false) }
     LaunchedEffect(isCurrentRoute) {
@@ -430,25 +612,49 @@ private fun TopBarOverflowMenu(
     val autoReadText = stringResource(
         if (autoReadEnabled) R.string.speech_disable_auto_read else R.string.speech_enable_auto_read,
     )
-    val overlayBackdrop = currentGlassOverlayBackdrop() ?: backdrop
+    val overlayBackdrop = if (useFlatTrigger) null else currentGlassOverlayBackdrop() ?: backdrop
 
-    GlassIconButton(
-        onClick = { showMenu = true },
-        backdrop = backdrop,
-        modifier = Modifier.glassPopupAnchor(
-            anchor = moreAnchor,
-            cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
-            floating = true,
-        ),
-    ) {
-        Icon(
-            painter = rememberSymbolPainter(MiuixIcons.Symbol.More),
-            modifier = Modifier
-                .size(28.dp)
-                .glassPopupAnchorContent(moreAnchor),
-            tint = MiuixTheme.colorScheme.onSurface,
+    if (useFlatTrigger) {
+        val palette = rememberFlatChatPalette()
+        FlatCircleIconButton(
+            onClick = { showMenu = true },
+            adaptToChatBackground = true,
             contentDescription = stringResource(R.string.action_more),
-        )
+            palette = palette,
+            modifier = Modifier.glassPopupAnchor(
+                anchor = moreAnchor,
+                cornerRadius = 20.dp,
+                floating = true,
+            ),
+        ) {
+            Icon(
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.More),
+                modifier = Modifier
+                    .size(22.dp)
+                    .glassPopupAnchorContent(moreAnchor),
+                tint = palette.textPrimary,
+                contentDescription = null,
+            )
+        }
+    } else {
+        GlassIconButton(
+            onClick = { showMenu = true },
+            backdrop = backdrop,
+            modifier = Modifier.glassPopupAnchor(
+                anchor = moreAnchor,
+                cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
+                floating = true,
+            ),
+        ) {
+            Icon(
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.More),
+                modifier = Modifier
+                    .size(28.dp)
+                    .glassPopupAnchorContent(moreAnchor),
+                tint = MiuixTheme.colorScheme.onSurface,
+                contentDescription = stringResource(R.string.action_more),
+            )
+        }
     }
 
     if (isCurrentRoute) {
@@ -531,6 +737,9 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.ImageGenSettings -> stringResource(R.string.image_gen_settings_title)
     is AppRoute.ImageGenGallery -> stringResource(R.string.image_gen_gallery_title)
     is AppRoute.Skills -> stringResource(R.string.route_skills)
+    is AppRoute.Plugins -> stringResource(R.string.route_plugins)
+    is AppRoute.PluginDetail -> stringResource(R.string.route_plugin_detail)
+    is AppRoute.PluginPanel -> stringResource(R.string.route_plugin_panel)
     is AppRoute.ScheduledTasks -> stringResource(R.string.route_scheduled_tasks)
     is AppRoute.ScheduledTaskDetail -> stringResource(R.string.route_scheduled_task_detail)
     is AppRoute.ScheduledTaskEditor -> stringResource(
@@ -539,6 +748,7 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.Subagents -> stringResource(R.string.ui_misc_route_subagents)
     is AppRoute.ConversationTitleSettings -> stringResource(R.string.conversation_title_settings_title)
     is AppRoute.AssistantOverlaySettings -> stringResource(R.string.assistant_overlay_settings_title)
+    is AppRoute.AppInspectSettings -> stringResource(R.string.app_inspect_settings_title)
     is AppRoute.Characters -> stringResource(R.string.conversation_dock_characters)
     is AppRoute.CharacterDetail -> stringResource(R.string.ui_misc_route_character_detail)
     is AppRoute.CharacterEditor -> stringResource(R.string.ui_misc_route_character_editor)
@@ -552,6 +762,9 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.SpeechSynthesis -> stringResource(R.string.speech_synthesis_title)
     is AppRoute.SpeechOss -> stringResource(R.string.speech_oss_title)
     is AppRoute.AppearanceSettings -> stringResource(R.string.appearance_title)
+    is AppRoute.AppIconSettings -> stringResource(R.string.app_icon_settings_title)
+    is AppRoute.TokenUsage -> stringResource(R.string.token_usage_title)
+    is AppRoute.SelfHelpDoctor -> stringResource(R.string.self_help_doctor_title)
     is AppRoute.DataBackup -> stringResource(R.string.data_backup_title)
     is AppRoute.Memory -> stringResource(R.string.route_memory)
     is AppRoute.LinuxEnvironment -> stringResource(R.string.route_linux_environment)
