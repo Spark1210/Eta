@@ -49,6 +49,13 @@ internal object Prefs {
         const val AGENT_SUBAGENT_ENABLED = "agent_subagent_enabled"
         const val AGENT_VIRTUAL_DISPLAY_ENABLED = "agent_virtual_display_enabled"
         const val AGENT_KEEP_SCREEN_ON_ENABLED = "agent_keep_screen_on_enabled"
+        const val AGENT_APP_INSPECT_ENABLED = "agent_app_inspect_enabled"
+        const val AGENT_APP_INSPECT_TIER = "agent_app_inspect_tier"
+        const val AGENT_APP_INSPECT_ADVANCED_RISK_ACCEPTED = "agent_app_inspect_advanced_risk_accepted"
+        const val AGENT_APP_INSPECT_ALLOW_SECURE_WINDOW = "agent_app_inspect_allow_secure_window"
+        const val AGENT_APP_INSPECT_REDACT_SENSITIVE_FIELDS = "agent_app_inspect_redact_sensitive_fields"
+        const val AGENT_APP_INSPECT_BLOCKED_PACKAGES_JSON = "agent_app_inspect_blocked_packages_json"
+        const val AGENT_APP_INSPECT_ALLOWED_PACKAGES_JSON = "agent_app_inspect_allowed_packages_json"
         const val AGENT_RUNTIME_CONFIG_JSON = "agent_runtime_config_json"
         const val AGENT_DISABLED_TOOLS_JSON = "agent_disabled_tools_json"
 
@@ -67,6 +74,10 @@ internal object Prefs {
             AGENT_SUBAGENT_ENABLED to true,
             AGENT_VIRTUAL_DISPLAY_ENABLED to true,
             AGENT_KEEP_SCREEN_ON_ENABLED to true,
+            AGENT_APP_INSPECT_ENABLED to false,
+            AGENT_APP_INSPECT_ADVANCED_RISK_ACCEPTED to false,
+            AGENT_APP_INSPECT_ALLOW_SECURE_WINDOW to false,
+            AGENT_APP_INSPECT_REDACT_SENSITIVE_FIELDS to true,
         )
 
         /** 由 Eta Runtime 最终裁决、不要求 Xposed 框架在线的开关。 */
@@ -80,6 +91,17 @@ internal object Prefs {
             AGENT_SUBAGENT_ENABLED,
             AGENT_VIRTUAL_DISPLAY_ENABLED,
             AGENT_KEEP_SCREEN_ON_ENABLED,
+            AGENT_APP_INSPECT_ENABLED,
+            AGENT_APP_INSPECT_ADVANCED_RISK_ACCEPTED,
+            AGENT_APP_INSPECT_ALLOW_SECURE_WINDOW,
+            AGENT_APP_INSPECT_REDACT_SENSITIVE_FIELDS,
+        )
+
+        /** 应用运行时透视的字符串配置；与布尔 key 一并同步到 RemotePreferences 供入口进程读取。 */
+        val APP_INSPECT_STRING_KEYS: List<String> = listOf(
+            AGENT_APP_INSPECT_TIER,
+            AGENT_APP_INSPECT_BLOCKED_PACKAGES_JSON,
+            AGENT_APP_INSPECT_ALLOWED_PACKAGES_JSON,
         )
     }
 
@@ -193,6 +215,9 @@ internal object Prefs {
     /** Eta 设置页与 Runtime 使用的本地 Agent 配置，不依赖 LSPosed。 */
     fun localAgentPreferences(): SharedPreferences? = localAgent
 
+    /** 本地 Agent 配置优先；Hook 入口进程只有 RemotePreferences 时回退远端。 */
+    fun agentPreferences(): SharedPreferences? = localAgent ?: remote
+
     /**
      * 首次升级优先把已有 RemotePreferences 值迁入本地；之后本地值是事实源，并在框架
      * 可用时回写远端，让仍在目标进程中组装请求的 Hook 入口拿到一致的初始配置。
@@ -247,6 +272,18 @@ internal object Prefs {
         if (remotePreferences.contains(LEGACY_AGENT_THINKING_ENABLED)) {
             remoteEditor.remove(LEGACY_AGENT_THINKING_ENABLED)
             updateRemote = true
+        }
+        Keys.APP_INSPECT_STRING_KEYS.forEach { key ->
+            when {
+                local.contains(key) -> {
+                    remoteEditor.putString(key, local.getString(key, null))
+                    updateRemote = true
+                }
+                remotePreferences.contains(key) -> {
+                    localEditor.putString(key, remotePreferences.getString(key, null))
+                    updateLocal = true
+                }
+            }
         }
         when {
             local.contains(Keys.AGENT_DISABLED_TOOLS_JSON) -> {

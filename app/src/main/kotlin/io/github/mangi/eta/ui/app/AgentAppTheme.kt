@@ -24,7 +24,9 @@ import io.github.mangi.eta.data.model.AppearancePaletteStyle
 import io.github.mangi.eta.data.model.AppearanceSettings
 import io.github.mangi.eta.data.model.AppearanceThemeMode
 import io.github.mangi.eta.data.model.DEFAULT_APPEARANCE_DENSITY_SCALE
+import io.github.mangi.eta.data.model.DEFAULT_INTERFACE_SCALE
 import io.github.mangi.eta.data.model.normalizeAppearanceDensityScale
+import io.github.mangi.eta.data.model.normalizeInterfaceScale
 import io.github.mangi.eta.ui.components.DemandSceneBackdrop
 import io.github.mangi.eta.ui.components.TopLayerHost
 import io.github.mangi.eta.ui.components.TopLayerState
@@ -48,6 +50,7 @@ fun AgentAppTheme(
     provideGlassHost: Boolean = false,
     captureSceneBackdrop: Boolean = provideGlassHost,
     applyDensityScale: Boolean = true,
+    applyInterfaceScale: Boolean = true,
     onResolvedDarkModeChange: (Boolean) -> Unit = {},
     content: @Composable () -> Unit,
 ) {
@@ -77,11 +80,19 @@ fun AgentAppTheme(
         val baseColors = MiuixTheme.colorScheme
         val themedColors = applyPureBlackBackground(baseColors, appearance, isDark)
         val baseDensity = LocalDensity.current
-        val effectiveScale = if (applyDensityScale) {
+        // 上游 densityScale 与 Flat interfaceScale 是两个独立设置，复合相乘后一次性应用，
+        // 避免自动合并出的双层嵌套互相遮蔽（内层曾读到未缩放的平台密度）。
+        val densityScale = if (applyDensityScale) {
             normalizeAppearanceDensityScale(appearance.densityScale)
         } else {
             DEFAULT_APPEARANCE_DENSITY_SCALE
         }
+        val interfaceScale = if (applyInterfaceScale) {
+            normalizeInterfaceScale(appearance.interfaceScale)
+        } else {
+            DEFAULT_INTERFACE_SCALE
+        }
+        val effectiveScale = densityScale * interfaceScale
         val appDensity = remember(baseDensity, effectiveScale) {
             if (effectiveScale == DEFAULT_APPEARANCE_DENSITY_SCALE) {
                 baseDensity
@@ -104,7 +115,7 @@ fun AgentAppTheme(
                 if (provideGlassHost) {
                     val surfaceColor = themedColors.surface
                     val delegateBackdrop = if (captureSceneBackdrop) rememberGlassBackdrop(surfaceColor) else null
-                    val sceneBackdrop = remember(delegateBackdrop) {
+                    val sceneBackdrop = remember(delegateBackdrop, surfaceColor) {
                         delegateBackdrop?.let { DemandSceneBackdrop(it, fallbackColor = surfaceColor) }
                     }
                     val topLayer = remember { TopLayerState() }

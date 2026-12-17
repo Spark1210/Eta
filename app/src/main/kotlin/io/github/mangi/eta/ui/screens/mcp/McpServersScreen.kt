@@ -201,7 +201,11 @@ internal fun McpServersScreen(
                                 protocolMode = McpProtocolMode.AUTO,
                                 authorizationType = McpAuthorizationType.OAUTH,
                             )
-                            val discovered = McpServerManager.discover(draft, credential.accessToken)
+                            val discovered = McpServerManager.discover(
+                                server = draft,
+                                bearerToken = credential.accessToken,
+                                enableAllDiscovered = true,
+                            )
                             McpServerRepository.add(discovered, oauthCredential = credential)
                         } else {
                             val effectiveMode = if (selectedAuthMode == McpAuthorizationType.BEARER && token.isNotBlank()) {
@@ -217,8 +221,9 @@ internal fun McpServersScreen(
                                 authorizationType = effectiveMode,
                             )
                             val discovered = McpServerManager.discover(
-                                draft,
-                                if (effectiveMode == McpAuthorizationType.BEARER) token else null,
+                                server = draft,
+                                bearerToken = if (effectiveMode == McpAuthorizationType.BEARER) token else null,
+                                enableAllDiscovered = true,
                             )
                             McpServerRepository.add(
                                 discovered,

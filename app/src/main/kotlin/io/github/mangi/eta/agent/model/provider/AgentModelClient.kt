@@ -4,6 +4,8 @@ import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.runtime.ipc.AgentEvent
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.agent.device.AgentDeviceProfile
+import io.github.mangi.eta.agent.inspect.AppInspectConfigStore
+import io.github.mangi.eta.agent.inspect.AppInspectTier
 import io.github.mangi.eta.agent.memory.AgentMemoryContext
 import io.github.mangi.eta.agent.skill.SkillContext
 import io.github.mangi.eta.agent.roleplay.RoleplayRunContext
@@ -74,6 +76,10 @@ internal object AgentModelClient {
                     reasoningEffort = effort,
                     autoCompactionEnabled = Prefs.isEnabled(Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED),
                     subagentTools = Prefs.isEnabled(Prefs.Keys.AGENT_SUBAGENT_ENABLED),
+                    appInspectTools = AppInspectConfigStore.load().enabled,
+                    appInspectAdvanced = AppInspectConfigStore.load().let {
+                        it.enabled && it.effectiveTier == AppInspectTier.ADVANCED
+                    },
                 )
             }
         }
@@ -103,6 +109,10 @@ internal object AgentModelClient {
                 Prefs.isEnabled(Prefs.Keys.AGENT_DEVICE_SENSITIVE_ACTION_TOOLS),
             thinkingEnabled = defaultEffort.enablesReasoning,
             reasoningEffort = defaultEffort,
+            appInspectTools = AppInspectConfigStore.load().enabled,
+            appInspectAdvanced = AppInspectConfigStore.load().let {
+                it.enabled && it.effectiveTier == AppInspectTier.ADVANCED
+            },
         )
     }
 
@@ -154,6 +164,8 @@ internal object AgentModelClient {
                 memoryWritable = roleplayContext == null,
                 capabilities = capabilities,
                 localWebSearch = !config.usesHostedWebSearch,
+                appInspectTools = config.appInspectTools,
+                appInspectAdvanced = config.appInspectAdvanced,
                 disabledTools = Prefs.disabledTools(),
             )
             for (index in 0 until additionalTools.length()) {
@@ -407,6 +419,8 @@ internal object AgentModelClient {
         val customBody: List<CustomBody> = emptyList(),
         val autoCompactionEnabled: Boolean = Prefs.Keys.BOOLEAN_DEFAULTS.getValue(Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED),
         val subagentTools: Boolean = Prefs.Keys.BOOLEAN_DEFAULTS.getValue(Prefs.Keys.AGENT_SUBAGENT_ENABLED),
+        val appInspectTools: Boolean = false,
+        val appInspectAdvanced: Boolean = false,
         val authMode: String = ProviderAuthModes.API_KEY,
     ) {
         val usesHostedWebSearch: Boolean

@@ -1,6 +1,8 @@
 package io.github.mangi.eta.data.repository
 
 import android.content.SharedPreferences
+import io.github.mangi.eta.agent.inspect.AppInspectConfigStore
+import io.github.mangi.eta.agent.inspect.AppInspectTier
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.data.datastore.SettingsDataStore
@@ -167,6 +169,8 @@ internal object RuntimeConfigRepository {
             deviceSensitiveReadTools = false,
             deviceSensitiveActionTools = false,
             subagentTools = false,
+            appInspectTools = false,
+            appInspectAdvanced = false,
             hostedWebSearchEnabled = false,
             autoCompactionEnabled = false,
             thinkingEnabled = effort.enablesReasoning,
@@ -233,6 +237,8 @@ internal object RuntimeConfigRepository {
             deviceSensitiveReadTools = primaryConfig.deviceSensitiveReadTools,
             deviceSensitiveActionTools = primaryConfig.deviceSensitiveActionTools,
             subagentTools = primaryConfig.subagentTools,
+            appInspectTools = primaryConfig.appInspectTools,
+            appInspectAdvanced = primaryConfig.appInspectAdvanced,
             thinkingEnabled = effort.enablesReasoning,
             reasoningEffort = effort,
             autoCompactionEnabled = primaryConfig.autoCompactionEnabled,
@@ -341,6 +347,10 @@ internal object RuntimeConfigRepository {
             reasoningReplayField = model.normalizedReasoningField,
             autoCompactionEnabled = Prefs.isEnabled(Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED),
             subagentTools = Prefs.isEnabled(Prefs.Keys.AGENT_SUBAGENT_ENABLED),
+            appInspectTools = AppInspectConfigStore.load().enabled,
+            appInspectAdvanced = AppInspectConfigStore.load().let {
+                it.enabled && it.effectiveTier == AppInspectTier.ADVANCED
+            },
             systemPrompt = systemPrompt,
             anthropicVersion = (provider as? AnthropicProviderSetting)?.anthropicVersion
                 ?: AnthropicProviderSetting.DEFAULT_ANTHROPIC_VERSION,

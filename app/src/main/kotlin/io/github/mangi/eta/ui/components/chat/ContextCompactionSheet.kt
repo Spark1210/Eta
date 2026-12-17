@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
+import io.github.mangi.eta.core.AppStrings
+import io.github.mangi.eta.data.model.ChatBackgroundType
 import io.github.mangi.eta.ui.app.LocalAppearanceSettings
 import io.github.mangi.eta.ui.components.EtaMonospace
 import io.github.mangi.eta.ui.components.StatusError
@@ -133,6 +135,17 @@ internal fun stripCompactionMachineHeader(content: String): String {
     return if (headerEnd >= 0) trimmed.substring(headerEnd + 2).trim() else trimmed
 }
 
+internal fun isCompactionFailureDetail(detail: String?): Boolean {
+    val text = detail?.trim().orEmpty()
+    if (text.isEmpty()) return false
+    return text.startsWith("上下文压缩失败") ||
+        text.startsWith("上下文压缩已中断") ||
+        text.startsWith("上下文压缩已停止") ||
+        text == AppStrings.get(R.string.ui_misc_compaction_failed, "上下文压缩失败") ||
+        text == AppStrings.get(R.string.ui_misc_compaction_interrupted, "上下文压缩已中断") ||
+        text == AppStrings.get(R.string.ui_misc_compaction_stopped, "上下文压缩已停止")
+}
+
 /**
  * 上下文压缩时间线胶囊：
  * - 运行中展示图标脉冲，不可点击；
@@ -166,7 +179,12 @@ internal fun ContextCompactionMarker(
     val pulseAlpha = rememberActivePulse(active = running, label = "compaction_pulse")
     val colors = MiuixTheme.colorScheme
     val pillShape = if (failed) RoundedCornerShape(16.dp) else RoundedCornerShape(percent = 50)
-    val containerColor = if (failed) StatusError.copy(alpha = 0.08f) else colors.surfaceContainer
+    val hasCustomBg = LocalAppearanceSettings.current.chatBackground.type != ChatBackgroundType.NONE
+    val containerColor = when {
+        failed -> StatusError.copy(alpha = 0.08f)
+        hasCustomBg -> colors.surfaceContainer.copy(alpha = 0.88f)
+        else -> colors.surfaceContainer
+    }
     val borderColor = if (failed) StatusError.copy(alpha = 0.28f) else colors.outline.copy(alpha = 0.45f)
     val iconTint = when (status) {
         CompactionStatus.Running -> colors.primary

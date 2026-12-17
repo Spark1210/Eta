@@ -5,6 +5,7 @@ import io.github.mangi.eta.agent.model.catalog.AgentToolSchema
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.data.model.McpAuthorizationType
+import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.model.McpProtocolMode
 import io.github.mangi.eta.data.model.McpServerSetting
 import io.github.mangi.eta.data.model.McpToolDefinition
@@ -34,7 +35,14 @@ internal class McpRunSnapshot(
 
     val usesCatalogMode: Boolean get() = tools.size > DIRECT_TOOL_LIMIT
 
-    fun resolve(modelName: String): McpRunTool? = byModelName[modelName]
+    fun resolve(modelName: String): McpRunTool? {
+        byModelName[modelName]?.let { return it }
+        // 兼容删除重加同名 MCP 服务器后，老会话继续按旧 UUID 工具名调用的场景：仅当唯一命中同名工具时回退。
+        val legacyNorm = LEGACY_TOOL_NAME_REGEX.matchEntire(modelName)?.groupValues?.getOrNull(1)
+            ?: return null
+        val candidates = tools.filter { normalizeToolName(it.definition.name) == legacyNorm }
+        return candidates.singleOrNull()
+    }
 
     fun serverSummaries(): List<Pair<String, Int>> {
         val counts = LinkedHashMap<String, Int>()
@@ -102,8 +110,12 @@ internal class McpRunSnapshot(
                         ).also {
                             McpServerRepository.update(it)
                         }
-                    }.getOrNull()
-                        ?: if (configured.tools.isNotEmpty()) configured else return@forEach
+                    }.getOrElse { throwable ->
+                        AndroidAgentLogger.warn(
+                            "MCP refresh failed for server=${configured.id}: type=${throwable.safeLogType()}",
+                        )
+                        if (configured.activeTools.isNotEmpty()) configured else return@forEach
+                    }
                 } else {
                     configured
                 }
@@ -146,20 +158,23 @@ internal class McpRunSnapshot(
 
         internal fun parseSchemaObject(rawSchema: String): JSONObject =
             runCatching { JSONObject(rawSchema) }.getOrElse { JSONObject().put("type", "object") }
+        private fun normalizeToolName(toolName: String): String = toolName
+            .replace(Regex("[^A-Za-z0-9_-]"), "_")
+            .trim('_')
+            .take(30)
+            .ifBlank { "tool" }
 
         private fun modelToolName(serverId: String, toolName: String): String {
             val serverPart = serverId.filter(Char::isLetterOrDigit).take(8).ifBlank { "server" }
-            val normalized = toolName
-                .replace(Regex("[^A-Za-z0-9_-]"), "_")
-                .trim('_')
-                .take(30)
-                .ifBlank { "tool" }
+            val normalized = normalizeToolName(toolName)
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest("$serverId\u0000$toolName".toByteArray())
                 .take(4)
                 .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
             return "mcp_${serverPart}_${normalized}_$digest"
         }
+
+        private val LEGACY_TOOL_NAME_REGEX = Regex("^mcp_[A-Za-z0-9]{1,8}_(.+)_[0-9a-f]{8}$")
     }
 }
 

@@ -46,6 +46,8 @@ import io.github.mangi.eta.ui.components.browser.BrowserReceiptStrip
 import io.github.mangi.eta.agent.overlay.toolDisplayName
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
 import io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot
+import io.github.mangi.eta.agent.tasklist.AgentTaskListToolCatalog
+import io.github.mangi.eta.agent.tasklist.TaskListSnapshot
 import io.github.mangi.eta.agent.terminal.files.FileActivityPayload
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityStatusUi
@@ -116,6 +118,19 @@ internal fun ToolActivityRow(
 ) {
     val running = message.status == ToolActivityStatusUi.Running
     val elapsedSeconds = rememberRunningSeconds(message.id, running)
+    if (message.toolName == AgentTaskListToolCatalog.TOOL_NAME) {
+        val snapshot = remember(message.command) {
+            TaskListSnapshot.decode(message.command)
+        }
+        if (snapshot != null) {
+            ArchivedTaskListWorkRow(
+                snapshot = snapshot,
+                running = running,
+                modifier = modifier,
+            )
+            return
+        }
+    }
     if (message.toolName == AgentSubagentToolCatalog.TOOL_NAME) {
         val snapshot = remember(message.command, message.argumentsSummary, message.resultSummary, message.status) {
             SubagentActivitySnapshot.decode(message.command) ?: SubagentActivitySnapshot(

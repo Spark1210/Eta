@@ -27,10 +27,11 @@ import androidx.room.migration.Migration
         UserPersonaEntity::class,
         ScheduledTaskEntity::class,
         ScheduledTaskRunEntity::class,
+        TokenUsageEntity::class,
         ProjectEntity::class,
         SubagentSessionEntity::class,
     ],
-    version = 37,
+    version = 38,
     exportSchema = false,
 )
 internal abstract class EtaDatabase : RoomDatabase() {
@@ -41,6 +42,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
     abstract fun mcpServerDao(): McpServerDao
     abstract fun characterDao(): CharacterDao
     abstract fun scheduledTaskDao(): ScheduledTaskDao
+    abstract fun tokenUsageDao(): TokenUsageDao
     abstract fun projectDao(): ProjectDao
     abstract fun subagentSessionDao(): SubagentSessionDao
 
@@ -87,6 +89,7 @@ internal abstract class EtaDatabase : RoomDatabase() {
                         MIGRATION_34_35,
                         MIGRATION_35_36,
                         MIGRATION_36_37,
+                        MIGRATION_37_38,
                     )
                     .addCallback(object : Callback() {
                         override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -245,6 +248,67 @@ internal abstract class EtaDatabase : RoomDatabase() {
         }
 
         internal val MIGRATION_31_32 = Migration(31, 32) { database ->
+            createProjectsTable(database)
+            addColumnIfMissing(database, "conversations", "project_id", "TEXT")
+            database.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_conversations_project_id ON conversations (project_id)"
+            )
+        }
+
+        internal val MIGRATION_32_33 = Migration(32, 33) { database ->
+            addColumnIfMissing(database, "provider_models", "api_protocol_override", "TEXT")
+            addColumnIfMissing(database, "provider_models", "base_url_override", "TEXT")
+        }
+
+        internal val MIGRATION_33_34 = Migration(33, 34) { database ->
+            addColumnIfMissing(database, "provider_models", "max_output_tokens", "INTEGER")
+        }
+
+        internal val MIGRATION_34_35 = Migration(34, 35) { database ->
+            addColumnIfMissing(database, "provider_models", "reasoning_field", "TEXT")
+        }
+
+        internal val MIGRATION_35_36 = Migration(35, 36) { database ->
+            createSubagentSessionsTable(database)
+            createTextChunkCleanup(database)
+            createSubagentCleanup(database)
+        }
+
+        internal val MIGRATION_36_37 = Migration(36, 37) { database ->
+            addColumnIfMissing(database, "provider_models", "max_output_tokens_override", "INTEGER")
+        }
+
+        /**
+         * 合并对账迁移：共同祖先 v31 之后两条分支的版本号重叠——
+         * 原版 31→37 依次加 projects/project_id、provider_models 五列与 subagent_sessions；
+         * Flat 31→34 依次加 conversation_messages.created_at、token_usage_ledger 与 projects/project_id。
+         * 因此原版 v37 缺 Flat 的时间戳列与 token 表，Flat coexist v34 经 34→37 后仍缺
+         * 原版 32→34 的 provider_models 三列。本步对两边全部差异项做幂等补齐
+         * （CREATE ... IF NOT EXISTS / 列存在检查），任一来源的库都收敛到同一 v38 schema，
+         * 且不触碰已有数据。清理触发器由 get() 的 onCreate/onOpen 回调统一补建。
+         */
+        internal val MIGRATION_37_38 = Migration(37, 38) { database ->
+            addColumnIfMissing(
+                database,
+                "conversation_messages",
+                "created_at",
+                "INTEGER NOT NULL DEFAULT 0",
+            )
+            createTokenUsageLedgerTable(database)
+            createProjectsTable(database)
+            addColumnIfMissing(database, "conversations", "project_id", "TEXT")
+            database.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_conversations_project_id ON conversations (project_id)"
+            )
+            addColumnIfMissing(database, "provider_models", "api_protocol_override", "TEXT")
+            addColumnIfMissing(database, "provider_models", "base_url_override", "TEXT")
+            addColumnIfMissing(database, "provider_models", "max_output_tokens", "INTEGER")
+            addColumnIfMissing(database, "provider_models", "reasoning_field", "TEXT")
+            addColumnIfMissing(database, "provider_models", "max_output_tokens_override", "INTEGER")
+            createSubagentSessionsTable(database)
+        }
+
+        private fun createProjectsTable(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             database.execSQL(
                 "CREATE TABLE IF NOT EXISTS projects (" +
                     "id TEXT NOT NULL PRIMARY KEY, " +
@@ -255,26 +319,56 @@ internal abstract class EtaDatabase : RoomDatabase() {
                     "created_at INTEGER NOT NULL, " +
                     "updated_at INTEGER NOT NULL)"
             )
-            database.execSQL("ALTER TABLE conversations ADD COLUMN project_id TEXT")
+        }
+
+        private fun createTokenUsageLedgerTable(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             database.execSQL(
-                "CREATE INDEX IF NOT EXISTS index_conversations_project_id ON conversations (project_id)"
+                "CREATE TABLE IF NOT EXISTS token_usage_ledger (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "entry_key TEXT NOT NULL, " +
+                    "conversation_id TEXT NOT NULL, " +
+                    "conversation_title TEXT NOT NULL, " +
+                    "message_id TEXT NOT NULL, " +
+                    "provider_id TEXT NOT NULL, " +
+                    "provider_name TEXT NOT NULL, " +
+                    "model_id TEXT NOT NULL, " +
+                    "model_name TEXT NOT NULL, " +
+                    "request_kind TEXT NOT NULL, " +
+                    "input_tokens INTEGER NOT NULL, " +
+                    "output_tokens INTEGER NOT NULL, " +
+                    "reasoning_tokens INTEGER NOT NULL, " +
+                    "cached_tokens INTEGER NOT NULL, " +
+                    "cache_write_tokens INTEGER NOT NULL, " +
+                    "context_tokens INTEGER NOT NULL, " +
+                    "step_count INTEGER NOT NULL, " +
+                    "llm_ms INTEGER NOT NULL, " +
+                    "tool_ms INTEGER NOT NULL, " +
+                    "ttft_ms INTEGER NOT NULL, " +
+                    "ttft_steps INTEGER NOT NULL, " +
+                    "decode_ms INTEGER NOT NULL, " +
+                    "decode_tokens INTEGER NOT NULL, " +
+                    "timestamp_ms INTEGER NOT NULL, " +
+                    "day_key TEXT NOT NULL)"
+            )
+            database.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS index_token_usage_ledger_entry_key " +
+                    "ON token_usage_ledger (entry_key)"
+            )
+            database.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_token_usage_ledger_timestamp_ms " +
+                    "ON token_usage_ledger (timestamp_ms)"
+            )
+            database.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_token_usage_ledger_day_key " +
+                    "ON token_usage_ledger (day_key)"
+            )
+            database.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_token_usage_ledger_conversation_id " +
+                    "ON token_usage_ledger (conversation_id)"
             )
         }
 
-        internal val MIGRATION_32_33 = Migration(32, 33) { database ->
-            database.execSQL("ALTER TABLE provider_models ADD COLUMN api_protocol_override TEXT")
-            database.execSQL("ALTER TABLE provider_models ADD COLUMN base_url_override TEXT")
-        }
-
-        internal val MIGRATION_33_34 = Migration(33, 34) { database ->
-            database.execSQL("ALTER TABLE provider_models ADD COLUMN max_output_tokens INTEGER")
-        }
-
-        internal val MIGRATION_34_35 = Migration(34, 35) { database ->
-            database.execSQL("ALTER TABLE provider_models ADD COLUMN reasoning_field TEXT")
-        }
-
-        internal val MIGRATION_35_36 = Migration(35, 36) { database ->
+        private fun createSubagentSessionsTable(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             database.execSQL(
                 "CREATE TABLE IF NOT EXISTS subagent_sessions (" +
                     "id TEXT NOT NULL, " +
@@ -313,12 +407,33 @@ internal abstract class EtaDatabase : RoomDatabase() {
                 "CREATE INDEX IF NOT EXISTS index_subagent_sessions_updated_at " +
                     "ON subagent_sessions(updated_at)"
             )
-            createTextChunkCleanup(database)
-            createSubagentCleanup(database)
         }
 
-        internal val MIGRATION_36_37 = Migration(36, 37) { database ->
-            database.execSQL("ALTER TABLE provider_models ADD COLUMN max_output_tokens_override INTEGER")
+        private fun hasColumn(
+            database: androidx.sqlite.db.SupportSQLiteDatabase,
+            table: String,
+            column: String,
+        ): Boolean = database.query("PRAGMA table_info($table)").use { cursor ->
+            var found = false
+            while (cursor.moveToNext()) {
+                if (cursor.getString(1) == column) {
+                    found = true
+                    break
+                }
+            }
+            found
+        }
+
+        /** 表名/列名/定义均为内部常量；已存在时跳过，保证分叉版本链不重复加列。 */
+        private fun addColumnIfMissing(
+            database: androidx.sqlite.db.SupportSQLiteDatabase,
+            table: String,
+            column: String,
+            definition: String,
+        ) {
+            if (!hasColumn(database, table, column)) {
+                database.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
+            }
         }
 
         private fun createSubagentCleanup(database: androidx.sqlite.db.SupportSQLiteDatabase) {

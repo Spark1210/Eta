@@ -34,13 +34,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -80,8 +76,12 @@ internal fun VirtualDisplayMicroLens(
         }
     }
 
-    val idleBorder = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.14f)
-    val activeBorder = accent.copy(alpha = 0.78f)
+    val surfaceStyle = rememberAgentOverlaySurfaceStyle()
+    val borderColor = androidx.compose.ui.graphics.lerp(
+        surfaceStyle.stageFrameBorder,
+        accent.copy(alpha = 0.78f),
+        pulse.value,
+    )
     val lensShape = RoundedCornerShape(6.dp)
 
     Box(
@@ -93,20 +93,8 @@ internal fun VirtualDisplayMicroLens(
                 scaleY = scale
             }
             .clip(lensShape)
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-            .drawWithContent {
-                drawContent()
-                val strokePx = 0.85.dp.toPx()
-                val inset = strokePx / 2f
-                val corner = CornerRadius(6.dp.toPx() - inset, 6.dp.toPx() - inset)
-                drawRoundRect(
-                    color = androidx.compose.ui.graphics.lerp(idleBorder, activeBorder, pulse.value),
-                    topLeft = Offset(inset, inset),
-                    size = Size(size.width - strokePx, size.height - strokePx),
-                    cornerRadius = corner,
-                    style = Stroke(width = strokePx),
-                )
-            },
+            .background(surfaceStyle.stageFrameFill)
+            .border(width = 0.85.dp, color = borderColor, shape = lensShape),
         contentAlignment = Alignment.Center,
     ) {
         val frame = snapshot.frame
@@ -163,11 +151,12 @@ internal fun VirtualDisplayStageSection(
     onSwipeCanvas: (Float, Float, Float, Float, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val surfaceStyle = rememberAgentOverlaySurfaceStyle()
     val frameShape = RoundedCornerShape(StageCanvasCorner)
     val borderColor = if (snapshot.userControlling || isPaused) {
         accent.copy(alpha = 0.42f)
     } else {
-        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+        surfaceStyle.stageFrameBorder
     }
 
     Column(
@@ -182,7 +171,7 @@ internal fun VirtualDisplayStageSection(
                 .height(StageCanvasHeight)
                 .aspectRatio(snapshot.aspectRatio, matchHeightConstraintsFirst = true)
                 .clip(frameShape)
-                .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                .background(surfaceStyle.stageFrameFill)
                 .border(width = 0.75.dp, color = borderColor, shape = frameShape)
                 .pointerInput(snapshot.displayId, snapshot.userControlling, isPaused) {
                     val touchSlopPx = viewConfiguration.touchSlop
@@ -299,6 +288,7 @@ internal fun VirtualDisplayStageSection(
                 ),
                 highlighted = snapshot.userControlling || isPaused,
                 accent = accent,
+                surfaceStyle = surfaceStyle,
                 onClick = {
                     if (snapshot.userControlling || isPaused) onResumeAuto() else onTakeOver()
                 },
@@ -308,6 +298,7 @@ internal fun VirtualDisplayStageSection(
                 label = stringResource(R.string.overlay_virtual_fullscreen),
                 highlighted = false,
                 accent = accent,
+                surfaceStyle = surfaceStyle,
                 onClick = onFullscreen,
             )
         }
@@ -319,12 +310,19 @@ private fun StagePillButton(
     label: String,
     highlighted: Boolean,
     accent: Color,
+    surfaceStyle: AgentOverlaySurfaceStyle,
     onClick: () -> Unit,
 ) {
+    val pillShape = RoundedCornerShape(13.5.dp)
     val bg = if (highlighted) {
         accent.copy(alpha = 0.16f)
     } else {
-        MiuixTheme.colorScheme.surfaceContainerHigh
+        surfaceStyle.controlFill
+    }
+    val borderColor = if (highlighted) {
+        accent.copy(alpha = 0.30f)
+    } else {
+        surfaceStyle.controlBorderColor
     }
     val textColor = if (highlighted) {
         accent
@@ -334,8 +332,9 @@ private fun StagePillButton(
     Box(
         modifier = Modifier
             .height(27.dp)
-            .clip(RoundedCornerShape(13.5.dp))
+            .clip(pillShape)
             .background(bg)
+            .border(0.6.dp, borderColor, pillShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

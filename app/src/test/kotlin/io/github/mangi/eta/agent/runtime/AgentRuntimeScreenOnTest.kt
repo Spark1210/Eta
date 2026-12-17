@@ -252,13 +252,14 @@ class AgentRuntimeScreenOnTest {
     @Test
     fun guiRunReleasingControlOrFinalizingDoesNotFlashLiveUpdateBeforeResultCard() {
         val serviceController = Robolectric.buildService(AgentRuntimeService::class.java).create()
+        var guiControl: GuiControlCoordinator.RunControl? = null
         try {
             val service = serviceController.get()
             val guiCoordinator = service.field<GuiControlCoordinator>("guiControl")
             val guiRun = service.registerRun("gui-only-run", ownsGui = false).apply {
                 overlayState = overlayState.copy(status = AgentOverlayStatus.GeneratingAnswer)
             }
-            val guiControl = guiCoordinator.openRun(guiRun.runId, guiRun.session.controller).also(guiRuns::add)
+            guiControl = guiCoordinator.openRun(guiRun.runId, guiRun.session.controller)
             guiControl.withAction { }
             service.assertExecutionStatus(AgentOverlayStatus.GeneratingAnswer, 1)
             assertTrue(executionSuppressed())
@@ -276,6 +277,7 @@ class AgentRuntimeScreenOnTest {
             guiRun.session.complete(AgentRuntimeWire.RunResult(guiRun.runId, true, "完成"))
             service.assertExecutionStatus(null, 0)
         } finally {
+            guiControl?.close()
             serviceController.destroy()
         }
     }
@@ -283,6 +285,7 @@ class AgentRuntimeScreenOnTest {
     @Test
     fun resultCardSuppressesLiveUpdateAndRestoresConcurrentBackgroundRunOnDismiss() {
         val serviceController = Robolectric.buildService(AgentRuntimeService::class.java).create()
+        var guiControl: GuiControlCoordinator.RunControl? = null
         try {
             val service = serviceController.get()
             val guiCoordinator = service.field<GuiControlCoordinator>("guiControl")
@@ -293,7 +296,7 @@ class AgentRuntimeScreenOnTest {
             val background = service.registerRun("background-second", ownsGui = false).apply {
                 overlayState = overlayState.copy(status = AgentOverlayStatus.RunningTool("terminal_job"))
             }
-            val guiControl = guiCoordinator.openRun(guiRun.runId, guiRun.session.controller).also(guiRuns::add)
+            guiControl = guiCoordinator.openRun(guiRun.runId, guiRun.session.controller)
             guiControl.withAction { }
             service.assertExecutionStatus(AgentOverlayStatus.GeneratingAnswer, 2)
             assertTrue(executionSuppressed())
@@ -322,6 +325,7 @@ class AgentRuntimeScreenOnTest {
             background.session.complete(AgentRuntimeWire.RunResult(background.runId, true, "完成"))
             service.assertExecutionStatus(null, 0)
         } finally {
+            guiControl?.close()
             serviceController.destroy()
         }
     }

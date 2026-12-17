@@ -62,6 +62,10 @@ import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.model.AgentFileReference
 import io.github.mangi.eta.agent.model.AgentFileReferenceKind
+import io.github.mangi.eta.ui.components.chat.shell.ChatShellMode
+import io.github.mangi.eta.ui.components.chat.shell.FlatAttachmentMenuItem
+import io.github.mangi.eta.ui.components.chat.shell.FlatAttachmentPopup
+import io.github.mangi.eta.ui.components.chat.shell.LocalChatShellMode
 import io.github.mangi.eta.ui.model.PendingFileReferenceUi
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -200,11 +204,24 @@ internal fun AgentAttachmentPickerButton(
     val context = LocalContext.current
     var showPopup by remember { mutableStateOf(false) }
     var showPathDialog by remember { mutableStateOf(false) }
+    var showPhotoPickerFallbackDialog by remember { mutableStateOf(false) }
     val pathInputState = remember { TextFieldState() }
     var buttonTopPx by remember { mutableFloatStateOf(0f) }
     var buttonBottomPx by remember { mutableFloatStateOf(0f) }
     var measuredPopupHeightPx by remember { mutableFloatStateOf(0f) }
     val popupAnchor = rememberGlassPopupAnchor()
+    val documentImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        uris.forEach { uri ->
+            onAttachImage(uri.toString())
+        }
+    }
+    LaunchedEffect(Unit) {
+        io.github.mangi.eta.ui.state.AgentAttachmentController.photoPickerFallbackEvents.collect {
+            showPhotoPickerFallbackDialog = true
+        }
+    }
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris ->
@@ -237,9 +254,16 @@ internal fun AgentAttachmentPickerButton(
     )
     val onSelectOption: (Int) -> Unit = { index ->
         when (index) {
-            0 -> photoPicker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-            )
+            0 -> {
+                val launched = runCatching {
+                    photoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                }.isSuccess
+                if (!launched) {
+                    runCatching { documentImagePicker.launch(arrayOf("image/*")) }
+                }
+            }
             1 -> filePicker.launch(arrayOf("*/*"))
             2 -> folderPicker.launch(null)
             3 -> {
@@ -249,11 +273,19 @@ internal fun AgentAttachmentPickerButton(
         }
     }
 
+    val isFlatShell = LocalChatShellMode.current == ChatShellMode.FlatMinimal
     val popupLayout = rememberInputBarPopupLayout(
         inputContainerTopPx = inputContainerTopPx,
         anchorTopPx = buttonTopPx,
         anchorBottomPx = buttonBottomPx,
         measuredHeightPx = measuredPopupHeightPx,
+    )
+    // rc06 已移除 MiuixIcons.Glass 图标集，改用 Symbol 矢量快照（Flat 弹窗与 Glass 弹窗共用）。
+    val optionIcons = listOf(
+        rememberSymbolVector(MiuixIcons.Symbol.Image),
+        rememberSymbolVector(MiuixIcons.Symbol.File),
+        rememberSymbolVector(MiuixIcons.Symbol.Folder),
+        rememberSymbolVector(MiuixIcons.Symbol.Edit),
     )
     Box(modifier = modifier) {
         IconButton(
@@ -261,9 +293,15 @@ internal fun AgentAttachmentPickerButton(
             minWidth = 34.dp,
             minHeight = 34.dp,
             modifier = Modifier
-                .glassPopupAnchor(
-                    anchor = popupAnchor,
-                    cornerRadius = 17.dp,
+                .then(
+                    if (isFlatShell) {
+                        Modifier
+                    } else {
+                        Modifier.glassPopupAnchor(
+                            anchor = popupAnchor,
+                            cornerRadius = 17.dp,
+                        )
+                    },
                 )
                 .onGloballyPositioned {
                     val bounds = it.boundsInWindow()
@@ -274,46 +312,61 @@ internal fun AgentAttachmentPickerButton(
             Icon(
                 painter = rememberSymbolPainter(MiuixIcons.Symbol.Add),
                 contentDescription = stringResource(R.string.ui_add_attachment_dba9e8),
-                modifier = Modifier
-                    .size(23.dp)
-                    .glassPopupAnchorContent(popupAnchor),
+                modifier = if (isFlatShell) {
+                    Modifier.size(23.dp)
+                } else {
+                    Modifier
+                        .size(23.dp)
+                        .glassPopupAnchorContent(popupAnchor)
+                },
                 tint = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f),
             )
         }
-        val overlayBackdrop = currentGlassOverlayBackdrop() ?: glassBackdrop
-        val optionIcons = listOf(
-            rememberSymbolVector(MiuixIcons.Symbol.Image),
-            rememberSymbolVector(MiuixIcons.Symbol.File),
-            rememberSymbolVector(MiuixIcons.Symbol.Folder),
-            rememberSymbolVector(MiuixIcons.Symbol.Edit),
-        )
-        TopLayer {
-            GlassTransformPopup(
-                show = showPopup,
-                onDismissRequest = { showPopup = false },
-                anchor = popupAnchor,
-                backdrop = overlayBackdrop,
-                gap = popupLayout.gap,
-                sizing = GlassPopupSizing(maxHeight = popupLayout.maxHeight),
-                onMeasured = { measuredPopupHeightPx = it.height },
-                anchorContent = {
-                    Icon(
-                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Add),
-                        contentDescription = null,
-                        modifier = Modifier.size(23.dp),
-                        tint = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                    )
-                },
-            ) {
-                options.forEachIndexed { index, option ->
-                    GlassPopupItem(
-                        text = option,
+        if (isFlatShell) {
+            val menuItems = remember(options, optionIcons) {
+                options.mapIndexed { index, label ->
+                    FlatAttachmentMenuItem(
                         icon = optionIcons[index],
-                        onClick = {
-                            showPopup = false
-                            onSelectOption(index)
-                        },
+                        label = label,
+                        onClick = { onSelectOption(index) },
                     )
+                }
+            }
+            FlatAttachmentPopup(
+                visible = showPopup,
+                items = menuItems,
+                onDismiss = { showPopup = false },
+            )
+        } else {
+            val overlayBackdrop = currentGlassOverlayBackdrop() ?: glassBackdrop
+            TopLayer {
+                GlassTransformPopup(
+                    show = showPopup,
+                    onDismissRequest = { showPopup = false },
+                    anchor = popupAnchor,
+                    backdrop = overlayBackdrop,
+                    gap = popupLayout.gap,
+                    sizing = GlassPopupSizing(maxHeight = popupLayout.maxHeight),
+                    onMeasured = { measuredPopupHeightPx = it.height },
+                    anchorContent = {
+                        Icon(
+                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Add),
+                            contentDescription = null,
+                            modifier = Modifier.size(23.dp),
+                            tint = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                        )
+                    },
+                ) {
+                    options.forEachIndexed { index, option ->
+                        GlassPopupItem(
+                            text = option,
+                            icon = optionIcons[index],
+                            onClick = {
+                                showPopup = false
+                                onSelectOption(index)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -347,6 +400,23 @@ internal fun AgentAttachmentPickerButton(
                 modifier = Modifier.padding(top = 16.dp),
             )
         }
+    }
+
+    GlassDialog(
+        show = showPhotoPickerFallbackDialog,
+        backdrop = currentGlassOverlayBackdrop() ?: glassBackdrop,
+        title = stringResource(R.string.photo_picker_fallback_title),
+        summary = stringResource(R.string.photo_picker_fallback_summary),
+        onDismissRequest = { showPhotoPickerFallbackDialog = false },
+    ) {
+        DialogActions(
+            confirmText = stringResource(R.string.photo_picker_fallback_action),
+            onCancel = { showPhotoPickerFallbackDialog = false },
+            onConfirm = {
+                showPhotoPickerFallbackDialog = false
+                runCatching { documentImagePicker.launch(arrayOf("image/*")) }
+            },
+        )
     }
 }
 

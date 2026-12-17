@@ -80,6 +80,7 @@ internal fun BrowserAddressBar(
     onRefreshOrStop: () -> Unit,
     onToggleViewportMode: () -> Unit,
     onOpenExternal: () -> Unit,
+    onToggleDesktopMode: () -> Unit,
     onClosePage: () -> Unit,
     onClearData: () -> Unit,
 ) {
@@ -169,6 +170,7 @@ internal fun BrowserAddressBar(
         }
         BrowserOverflowMenu(
             items = listOf(
+                // 上游视口模式（虚拟显示逻辑分辨率）与 Flat 桌面 UA 是两个独立开关，菜单中并列保留。
                 DropdownItem(
                     text = stringResource(
                         if (snapshot.viewportMode == BrowserViewportMode.DESKTOP) {
@@ -179,6 +181,17 @@ internal fun BrowserAddressBar(
                     ),
                     enabled = !actionPending,
                     onClick = onToggleViewportMode,
+                ),
+                DropdownItem(
+                    text = stringResource(
+                        if (snapshot.isDesktopMode) {
+                            R.string.browser_switch_mobile_site
+                        } else {
+                            R.string.browser_switch_desktop_site
+                        },
+                    ),
+                    enabled = !actionPending,
+                    onClick = onToggleDesktopMode,
                 ),
                 DropdownItem(
                     text = stringResource(R.string.browser_open_external),

@@ -1,3 +1,7 @@
+# Eta（合并版 Spark1210/Eta）
+
+> 本仓库是 [Mangi-11/Eta](https://github.com/Mangi-11/Eta) 的 fork，正在分期合并四个衍生版（Eta Flat、Next、Eta AI、Nexo）的功能。一期已合入 Eta Flat 4.5.0 全量功能与应用运行时透视（app_inspect）。GPL-3.0，保留原作者版权声明。合并记录见上游计划文档，问题请提交到本仓库 Issues，勿扰上游。
+
 # Eta
 
 **简体中文** | [English](README_EN.md)
