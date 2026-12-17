@@ -72,7 +72,11 @@ internal object SubagentToolGuard {
                 message = "当前已处于子智能体层级（depth=1/1），禁止嵌套派发 subagent；请直接使用基础工具完成当前子任务。",
             )
         }
-        if (normalized in ROOT_EXCLUSIVE_TOOLS) {
+        if (normalized in ROOT_EXCLUSIVE_TOOLS ||
+            normalized == "ask_user_question" ||
+            normalized == "update_task_list" ||
+            normalized.startsWith("plugin_")
+        ) {
             return ToolExecutionDecision.Reject(
                 code = "MAIN_AGENT_ONLY",
                 message = "工具 $normalized 属于主会话全局专权能力，子智能体不可调用；如需执行请在最终汇报中交由主 Agent 处理。",

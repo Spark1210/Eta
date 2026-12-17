@@ -15,4 +15,5 @@ internal val LocalHorizontalCutoutSides = compositionLocalOf { WindowInsetsSides
 internal val LocalShowTopBarBackButton = compositionLocalOf { true }
 internal val LocalGlassSceneBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 internal val LocalGlassPageBackdrop = staticCompositionLocalOf<Backdrop?> { null }
+internal val LocalChatWallpaperBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 internal val LocalTopLayer = staticCompositionLocalOf<TopLayerState?> { null }

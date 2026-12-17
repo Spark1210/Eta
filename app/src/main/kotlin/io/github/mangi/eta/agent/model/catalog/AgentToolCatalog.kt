@@ -1,5 +1,8 @@
 package io.github.mangi.eta.agent.model.catalog
 
+import io.github.mangi.eta.agent.plugin.tool.AgentPluginToolCatalog
+import io.github.mangi.eta.agent.question.AgentUserQuestionToolCatalog
+import io.github.mangi.eta.agent.tasklist.AgentTaskListToolCatalog
 import io.github.mangi.eta.agent.tool.AgentConsolidatedTools
 import io.github.mangi.eta.agent.tool.AgentToolCapabilities
 import io.github.mangi.eta.config.Prefs
@@ -19,9 +22,13 @@ internal object AgentToolCatalog {
         memoryWritable: Boolean = true,
         capabilities: AgentToolCapabilities = AgentToolCapabilities(rootAvailable = true),
         localWebSearch: Boolean = true,
+        appInspectTools: Boolean = false,
+        appInspectAdvanced: Boolean = false,
         disabledTools: Set<String> = emptySet(),
     ): JSONArray =
         capabilities.project(JSONArray().also { tools ->
+            AgentTaskListToolCatalog.appendTo(tools)
+            AgentUserQuestionToolCatalog.appendTo(tools)
             AgentContextAppToolCatalog.appendTo(tools)
             AgentGestureToolCatalog.appendTo(tools)
             AgentTextSystemToolCatalog.appendTo(tools)
@@ -40,7 +47,11 @@ internal object AgentToolCatalog {
                 githubDiscovery = skillGitHubDiscovery,
                 githubInstall = skillGitHubInstall,
             )
+            AgentPluginToolCatalog.appendTo(tools)
             if (memoryTools) AgentMemoryToolCatalog.appendTo(tools, writable = memoryWritable)
+            if (appInspectTools) {
+                AgentAppInspectToolCatalog.appendTo(tools, advanced = appInspectAdvanced)
+            }
             if (terminalTools) {
                 AgentFileVisionToolCatalog.appendTo(tools)
                 AgentTerminalToolCatalog.appendTo(tools)

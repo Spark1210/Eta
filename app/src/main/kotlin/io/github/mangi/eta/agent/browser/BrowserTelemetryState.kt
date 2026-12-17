@@ -142,6 +142,7 @@ internal data class BrowserSessionSnapshot(
     val activeAction: String? = null,
     val activeActionLabel: String? = null,
     val viewportMode: BrowserViewportMode = BrowserViewportMode.DESKTOP,
+    val isDesktopMode: Boolean = true,
     val viewportWidth: Int = 1_280,
     val viewportHeight: Int = 800,
     val pendingDialog: BrowserPendingDialogState? = null,

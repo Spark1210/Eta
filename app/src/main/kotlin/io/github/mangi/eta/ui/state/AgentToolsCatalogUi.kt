@@ -21,6 +21,7 @@ internal fun buildToolsState(context: Context): AgentToolsUiState =
                     ToolItemUi("long_press", context.getString(R.string.tool_ui_long_press_f7a417), context.getString(R.string.tool_ui_long_press_on_coordinates_or_elements_796384)),
                     ToolItemUi("swipe", context.getString(R.string.tool_ui_slide_3723aa), context.getString(R.string.tool_ui_perform_up_down_left_and_right_swipe_gestures_3ef0de)),
                     ToolItemUi("scroll", context.getString(R.string.tool_ui_scroll_220e68), context.getString(R.string.tool_ui_scroll_the_page_or_specify_a_node_83ab24)),
+                    ToolItemUi("app_inspect", context.getString(R.string.tool_app_inspect), context.getString(R.string.tool_app_inspect_description)),
                 ),
             ),
             ToolGroupUi(
@@ -38,6 +39,7 @@ internal fun buildToolsState(context: Context): AgentToolsUiState =
                 title = context.getString(R.string.state_web_browsing_e56105),
                 tools = listOf(
                     ToolItemUi("web_search", context.getString(R.string.tool_web_search), context.getString(R.string.tool_web_search_description)),
+                    ToolItemUi("image_search", context.getString(R.string.tool_image_search), context.getString(R.string.tool_image_search_description)),
                     ToolItemUi("fetch_url", context.getString(R.string.tool_fetch_url), context.getString(R.string.tool_fetch_url_description)),
                     ToolItemUi("browser_use", context.getString(R.string.tool_ui_agent_browser_a66bd5), context.getString(R.string.tool_ui_open_web_pages_off_screen_and_keep_a_takeover_br_72972e)),
                 ),

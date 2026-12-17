@@ -131,4 +131,13 @@ class ContextCompactionSheetTest {
                 .compactionStatus(),
         )
     }
+
+    @Test
+    fun isCompactionFailureDetailMatchesFailureAndIgnoresSuccess() {
+        assertTrue(isCompactionFailureDetail("上下文压缩失败，原始上下文已保留。"))
+        assertTrue(isCompactionFailureDetail("上下文压缩已中断"))
+        assertTrue(isCompactionFailureDetail("上下文压缩已停止"))
+        assertFalse(isCompactionFailureDetail("上下文已压缩（fold-1），用量将在下一次模型响应后更新。"))
+        assertFalse(isCompactionFailureDetail(null))
+    }
 }

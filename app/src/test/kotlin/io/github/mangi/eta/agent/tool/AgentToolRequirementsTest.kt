@@ -106,6 +106,7 @@ class AgentToolRequirementsTest {
         terminalTools = true, browserTools = true, deviceDirectTools = true,
         deviceSensitiveReadTools = true, deviceSensitiveActionTools = true,
         skillGitHubDiscovery = true, skillGitHubInstall = true, memoryTools = true,
+        appInspectTools = true, appInspectAdvanced = true,
         capabilities = AgentToolCapabilities(rootAvailable = root),
     )
 

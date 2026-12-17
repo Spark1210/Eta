@@ -1,5 +1,6 @@
 package io.github.mangi.eta.ui.components.chat
 
+import io.github.mangi.eta.agent.tasklist.AgentTaskListToolCatalog
 import io.github.mangi.eta.ui.model.ThinkingMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityMessageUi
 import io.github.mangi.eta.ui.model.ToolActivityStatusUi
@@ -45,20 +46,19 @@ class AgentWorkStepsTest {
     }
 
     @Test
-    fun parallelSubagentCallsFormGroupWhileSingleStaysIndividual() {
+    fun subagentCallsStayIndividual() {
         val singleSteps = listOf(tool("s1", "subagent")).toWorkSteps()
         assertEquals(1, singleSteps.size)
         assertTrue(singleSteps.single() is AgentWorkStep.Single)
 
+        // Flat 外壳中每个子分身有独立卡片（进度/取消入口），并行调用也不折叠成组。
         val parallelSteps = listOf(
             tool("s1", "subagent", status = ToolActivityStatusUi.Running),
             tool("s2", "subagent", status = ToolActivityStatusUi.Running),
         ).toWorkSteps()
-        assertEquals(1, parallelSteps.size)
-        val group = parallelSteps.single() as AgentWorkStep.ToolGroup
-        assertEquals("subagent", group.toolName)
-        assertEquals(listOf("s1", "s2"), group.calls.map { it.id })
-        assertTrue(group.running)
+        assertEquals(2, parallelSteps.size)
+        assertTrue(parallelSteps.all { it is AgentWorkStep.Single })
+        assertEquals(listOf("s1", "s2"), parallelSteps.map { it.key })
     }
 
     @Test
@@ -109,6 +109,32 @@ class AgentWorkStepsTest {
     @Test
     fun runningToolHasNoOutcome() {
         assertNull(tool("t1", "read_file", status = ToolActivityStatusUi.Running, resultSummary = "x").outcomeLine())
+    }
+
+    @Test
+    fun repeatedTaskListUpdatesCollapseToLatestEntry() {
+        val messages = listOf(
+            tool("task1", AgentTaskListToolCatalog.TOOL_NAME),
+            tool("r1", "read_file"),
+            tool("task2", AgentTaskListToolCatalog.TOOL_NAME),
+            tool("r2", "read_memory"),
+            tool("task3", AgentTaskListToolCatalog.TOOL_NAME),
+        )
+        val steps = messages.toWorkSteps()
+
+        assertEquals(listOf("r1", "r2", "task3"), steps.map { it.key })
+        val summary = messages.workSummary()
+        assertEquals(2, summary.toolCount)
+    }
+
+    @Test
+    fun workSummaryCountsSingleTaskListWhenNoOtherToolsExist() {
+        val summary = listOf(
+            tool("task1", AgentTaskListToolCatalog.TOOL_NAME),
+            tool("task2", AgentTaskListToolCatalog.TOOL_NAME),
+        ).workSummary()
+
+        assertEquals(1, summary.toolCount)
     }
 
     private fun tool(

@@ -1,7 +1,7 @@
 package io.github.mangi.eta.data.model
 
-import kotlinx.serialization.Serializable
 import kotlin.math.roundToInt
+import kotlinx.serialization.Serializable
 
 const val MIN_APPEARANCE_DENSITY_SCALE = 0.8f
 const val MAX_APPEARANCE_DENSITY_SCALE = 1.1f
@@ -12,6 +12,76 @@ fun normalizeAppearanceDensityScale(value: Float): Float {
     val clamped = value.coerceIn(MIN_APPEARANCE_DENSITY_SCALE, MAX_APPEARANCE_DENSITY_SCALE)
     return (clamped * 100f).roundToInt() / 100f
 }
+
+const val MIN_INTERFACE_SCALE = 0.75f
+const val MAX_INTERFACE_SCALE = 1.20f
+const val DEFAULT_INTERFACE_SCALE = 1.0f
+
+@Serializable
+enum class ChatBackgroundType(val persistedValue: String) {
+    NONE("none"),
+    PRESET_GRADIENT("preset_gradient"),
+    CUSTOM_IMAGE("custom_image");
+
+    companion object {
+        fun fromPersistedValue(value: String?): ChatBackgroundType =
+            entries.firstOrNull { it.persistedValue == value } ?: NONE
+    }
+}
+
+@Serializable
+enum class ChatMessageSurfaceStyle(val persistedValue: String) {
+    TRANSPARENT("transparent"),
+    SOLID_CARD("solid_card"),
+    TRANSLUCENT_CARD("translucent_card");
+
+    companion object {
+        fun fromPersistedValue(value: String?): ChatMessageSurfaceStyle =
+            entries.firstOrNull { it.persistedValue == value } ?: SOLID_CARD
+    }
+}
+
+@Serializable
+data class ChatBackgroundSettings(
+    val type: ChatBackgroundType = ChatBackgroundType.NONE,
+    val presetId: String = "mist_blue",
+    val customImagePath: String? = null,
+    val blurDp: Float = 0f,
+    val dimAlpha: Float = 0.16f,
+    val surfaceStyle: ChatMessageSurfaceStyle = ChatMessageSurfaceStyle.SOLID_CARD,
+    val cardAlpha: Float = 0.92f,
+)
+
+@Serializable
+enum class ChatChromeStyle(val persistedValue: String) {
+    FLAT_MINIMAL("flat_minimal"),
+    LIQUID_GLASS("liquid_glass");
+
+    companion object {
+        fun fromPersistedValue(value: String?): ChatChromeStyle =
+            entries.firstOrNull { it.persistedValue == value } ?: FLAT_MINIMAL
+    }
+}
+
+@Serializable
+enum class EmptyStateSuggestionMode(val persistedValue: String) {
+    SMART("smart"),
+    CUSTOM("custom"),
+    HIDDEN("hidden");
+
+    companion object {
+        fun fromPersistedValue(value: String?): EmptyStateSuggestionMode =
+            entries.firstOrNull { it.persistedValue == value } ?: SMART
+    }
+}
+
+@Serializable
+data class CustomQuickPrompt(
+    val id: String,
+    val title: String,
+    val prompt: String,
+    val sendImmediately: Boolean = false,
+)
 
 @Serializable
 data class AppearanceSettings(
@@ -24,7 +94,32 @@ data class AppearanceSettings(
     val swipeDismissEnabled: Boolean = true,
     val predictiveBackEnabled: Boolean = true,
     val densityScale: Float = DEFAULT_APPEARANCE_DENSITY_SCALE,
-)
+    val showMessageTimestamp: Boolean = false,
+    val enterToSendEnabled: Boolean = false,
+    val interfaceScale: Float = DEFAULT_INTERFACE_SCALE,
+    val chatChromeStyle: ChatChromeStyle = ChatChromeStyle.FLAT_MINIMAL,
+    val chatBackground: ChatBackgroundSettings = ChatBackgroundSettings(),
+    /**
+     * 与上游 [Settings.startupConversationMode] 同步的镜像字段（Flat 外观页入口）；
+     * 权威值与持久化同步由 SettingsDataStore 统一处理，枚举定义见 Settings.kt。
+     */
+    val startupConversationMode: StartupConversationMode = StartupConversationMode.NEW_CONVERSATION,
+    val emptyStateSuggestionMode: EmptyStateSuggestionMode = EmptyStateSuggestionMode.SMART,
+    val hideEmptyStateGreeting: Boolean = false,
+    val customQuickPrompts: List<CustomQuickPrompt> = emptyList(),
+    val appIconId: String = "default",
+    val dailyTokenBudget: Long = 0L,
+) {
+    fun normalized(): AppearanceSettings = copy(
+        densityScale = normalizeAppearanceDensityScale(densityScale),
+        interfaceScale = normalizeInterfaceScale(interfaceScale),
+        customQuickPrompts = customQuickPrompts
+            .filter { it.title.isNotBlank() && it.prompt.isNotBlank() }
+            .take(6),
+        appIconId = appIconId.ifBlank { "default" },
+        dailyTokenBudget = dailyTokenBudget.coerceAtLeast(0L),
+    )
+}
 
 @Serializable
 enum class AppearanceThemeMode(val persistedValue: String) {
@@ -74,3 +169,11 @@ enum class AppearanceAccentColor(val persistedValue: String) {
             entries.firstOrNull { it.persistedValue == value } ?: SYSTEM
     }
 }
+
+fun normalizeInterfaceScale(value: Float): Float =
+    if (value.isFinite()) {
+        val clamped = value.coerceIn(MIN_INTERFACE_SCALE, MAX_INTERFACE_SCALE)
+        (clamped * 100f).roundToInt() / 100f
+    } else {
+        DEFAULT_INTERFACE_SCALE
+    }

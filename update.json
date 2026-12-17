@@ -1,0 +1,11 @@
+{
+  "version": "4.1.0-merged",
+  "versionCode": 2026121701,
+  "publishedAt": "2026-12-17",
+  "changelog": "一期合并版：原版 Eta 4.0.2 + Eta Flat 4.5.0 全量功能（Flat UI、富 Markdown/Mermaid、QuickJS 插件、任务进度、选择卡、Token 面板、崩溃医生、coexist 共存包）+ 应用运行时透视 app_inspect。",
+  "quarkUrl": "",
+  "quarkPasscode": "",
+  "baiduUrl": "",
+  "baiduPasscode": "",
+  "homepage": "https://github.com/Spark1210/Eta"
+}

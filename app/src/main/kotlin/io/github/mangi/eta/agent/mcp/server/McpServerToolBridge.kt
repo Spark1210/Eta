@@ -168,6 +168,9 @@ internal class McpServerToolBridge(
                 deviceSensitiveReadTools = permissions.deviceSensitiveReadTools,
                 deviceSensitiveActionTools = permissions.deviceSensitiveActionTools,
                 capabilities = capabilities,
+                // app_inspect 仅供本机 Agent 使用，不对外部 MCP 客户端公开。
+                appInspectTools = false,
+                appInspectAdvanced = false,
                 disabledTools = Prefs.disabledTools(),
             )
             return (0 until catalog.length()).mapNotNull { index ->

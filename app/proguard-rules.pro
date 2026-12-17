@@ -70,3 +70,23 @@
 -keep class io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayCommandMain {
     public static void main(java.lang.String[]);
 }
+
+# QuickJS JNI 桥接类与回调接口必须保留，避免 Release/Coexist 开启 R8 混淆后找不到方法签名。
+-keep class io.github.mangi.eta.agent.plugin.js.QuickJsNativeBridge {
+    *;
+}
+-keep interface io.github.mangi.eta.agent.plugin.js.QuickJsNativeBridge$HostBridge {
+    *;
+}
+-keep class * implements io.github.mangi.eta.agent.plugin.js.QuickJsNativeBridge$HostBridge {
+    public java.lang.String call(java.lang.String, java.lang.String);
+}
+
+# 应用运行时透视校准探针：native 引擎按类名/字段名扫描 Eta 自身进程内存，
+# 类名、字段名与字段序必须原样保留（含 Companion 的 STATIC_MAGIC）。
+-keep class io.github.mangi.eta.agent.inspect.AppInspectCalibrationProbe {
+    *;
+}
+-keep class io.github.mangi.eta.agent.inspect.AppInspectCalibrationProbe$Companion {
+    *;
+}

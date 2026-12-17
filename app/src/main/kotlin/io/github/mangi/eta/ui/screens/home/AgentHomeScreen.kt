@@ -7,19 +7,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.mangi.eta.agent.browser.BrowserSessionRegistry
+import io.github.mangi.eta.agent.plugin.model.PendingPluginInstall
+import io.github.mangi.eta.ui.components.LocalAgentBrowserSession
+import io.github.mangi.eta.ui.components.LocalRoleplayChat
 import io.github.mangi.eta.ui.components.chat.AgentChatBody
 import io.github.mangi.eta.ui.components.chat.AgentConversationLoadState
 import io.github.mangi.eta.ui.components.chat.LocalCompactionHistorySummaries
-import io.github.mangi.eta.ui.components.chat.extractCompactionHistoryIndex
-import io.github.mangi.eta.ui.components.LocalRoleplayChat
-import io.github.mangi.eta.ui.components.LocalAgentBrowserSession
-import io.github.mangi.eta.agent.browser.BrowserSessionRegistry
 import io.github.mangi.eta.ui.components.chat.chatConversationCompositionKey
+import io.github.mangi.eta.ui.components.chat.extractCompactionHistoryIndex
 import io.github.mangi.eta.ui.model.AgentChatHomeUiState
-import io.github.mangi.eta.ui.model.ConversationHistoryLoadState
 import io.github.mangi.eta.ui.model.AgentHomeAction
 import io.github.mangi.eta.ui.model.AgentModelPickerUiState
+import io.github.mangi.eta.ui.model.ConversationHistoryLoadState
 import io.github.mangi.eta.ui.model.roleplayChatUi
+import io.github.mangi.eta.ui.state.PluginMessageActionEntry
 
 /**
  * AgentChatHome：首屏为聊天主舞台。
@@ -40,6 +42,12 @@ internal fun AgentHomeScreen(
     isBranching: Boolean = false,
     topInset: Dp = 0.dp,
     onBrowserCompanionVisibilityChanged: (Boolean) -> Unit = {},
+    pendingPluginInstall: PendingPluginInstall? = null,
+    pendingPluginInstallBusy: Boolean = false,
+    onConfirmPluginInstall: (String) -> Unit = {},
+    onDismissPluginInstall: (String) -> Unit = {},
+    pluginMessageActions: List<PluginMessageActionEntry> = emptyList(),
+    onRunPluginMessageAction: (PluginMessageActionEntry, String, String, String) -> Unit = { _, _, _, _ -> },
     emptyContent: (@Composable (Modifier) -> Unit)? = null,
     inputPlaceholderOverride: String? = null,
     modifier: Modifier = Modifier,
@@ -69,6 +77,12 @@ internal fun AgentHomeScreen(
                     messages = state.messages,
                     modelPickerState = modelPickerState,
                     topInset = topInset,
+                    pendingPluginInstall = pendingPluginInstall,
+                    pendingPluginInstallBusy = pendingPluginInstallBusy,
+                    onConfirmPluginInstall = onConfirmPluginInstall,
+                    onDismissPluginInstall = onDismissPluginInstall,
+                    pluginMessageActions = pluginMessageActions,
+                    onRunPluginMessageAction = onRunPluginMessageAction,
                     isCompacting = state.isCompacting,
                     isBranching = isBranching,
                     input = state.input,
@@ -81,6 +95,7 @@ internal fun AgentHomeScreen(
                     inputSyncVersion = state.inputSyncVersion,
                     focusInputOnSync = state.focusInputOnSync,
                     messageEdit = state.messageEdit,
+                    quotedMessage = state.quotedMessage,
                     onReasoningEffortChange = { onAction(AgentHomeAction.ReasoningEffortChanged(it)) },
                     onCompactContext = { onAction(AgentHomeAction.CompactContext) },
                     canCompactContext = state.canCompactContext,
@@ -99,6 +114,8 @@ internal fun AgentHomeScreen(
                     onRemoveFileReference = { id -> onAction(AgentHomeAction.RemoveFileReference(id)) },
                     onEditMessage = { id -> onAction(AgentHomeAction.EditMessage(id)) },
                     onCancelMessageEdit = { onAction(AgentHomeAction.CancelMessageEdit) },
+                    onQuoteMessage = { id, role, text -> onAction(AgentHomeAction.QuoteMessage(id, role, text)) },
+                    onClearQuotedMessage = { onAction(AgentHomeAction.ClearQuotedMessage) },
                     onDeleteMessage = { id -> onAction(AgentHomeAction.DeleteMessage(id)) },
                     onRegenerateMessage = { id -> onAction(AgentHomeAction.RegenerateMessage(id)) },
                     onBranchMessage = { id ->
@@ -107,6 +124,15 @@ internal fun AgentHomeScreen(
                     onSelectReplyCandidate = { id, index -> onAction(AgentHomeAction.SelectReplyCandidate(id, index)) },
                     onSuggestionClick = { prompt ->
                         onAction(AgentHomeAction.SubmitMessage(prompt))
+                    },
+                    onSuggestionPrefill = { prompt ->
+                        onAction(AgentHomeAction.PrefillDraft(prompt))
+                    },
+                    onOpenSuggestionSettings = {
+                        onAction(AgentHomeAction.OpenAppearanceSettings)
+                    },
+                    onOpenTokenUsageDashboard = {
+                        onAction(AgentHomeAction.OpenTokenUsageDashboard)
                     },
                     onRunTraceClick = { onAction(AgentHomeAction.ExpandRunTrace) },
                     onOpenBrowser = { onAction(AgentHomeAction.OpenBrowser) },

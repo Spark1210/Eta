@@ -5,6 +5,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -14,6 +15,9 @@ import io.github.mangi.eta.agent.terminal.linux.SharedFolderMount
 
 class TerminalExecutionContextTest {
     @get:Rule val temporary = TemporaryFolder()
+
+    private fun posixTempPath(relative: String): String =
+        if (temporary.root.path.startsWith("/")) File(temporary.root, relative).path else "/eta-test/$relative"
 
     @Test fun withoutLinuxEnvironmentBothIdentitiesUseThePrivateWorkspace() {
         val context = TerminalExecutionContext(TerminalEnvironment.DEBIAN, null, "/eta/workspace")
@@ -26,10 +30,10 @@ class TerminalExecutionContextTest {
     }
 
     @Test fun ordinaryAndroidAndProotShareThePrivateWorkspace() {
-        val workspace = File(temporary.root, "terminal-user/workspace").path
+        val workspace = posixTempPath("terminal-user/workspace")
         val context = TerminalExecutionContext(
             linuxEnvironment = TerminalEnvironment.DEBIAN,
-            linuxRootfsPath = File(temporary.root, "terminal-user/proot/debian/rootfs").path,
+            linuxRootfsPath = posixTempPath("terminal-user/proot/debian/rootfs"),
             userWorkspacePath = workspace,
         )
 
@@ -60,10 +64,10 @@ class TerminalExecutionContextTest {
     }
 
     @Test fun legacyProotKeepsTheExistingPrivateWorkspace() {
-        val workspace = File(temporary.root, "terminal/workspace").path
+        val workspace = posixTempPath("terminal/workspace")
         val context = TerminalExecutionContext(
             linuxEnvironment = TerminalEnvironment.DEBIAN,
-            linuxRootfsPath = File(temporary.root, "terminal/proot/debian/rootfs").path,
+            linuxRootfsPath = posixTempPath("terminal/proot/debian/rootfs"),
             userWorkspacePath = workspace,
         )
 
@@ -74,6 +78,7 @@ class TerminalExecutionContextTest {
 
     @Test fun descriptionReportsSelectedEnvironmentAndEscapesPaths() {
         val rootfs = File(temporary.root, "terminal-user/proot/debian/rootfs").apply { mkdirs() }
+        assumeTrue("Requires POSIX host temp path for rootfs/workspace validation", rootfs.path.startsWith("/"))
         File(rootfs, LinuxEnvironmentPaths.READY_MARKER).writeText("ready")
         val workspace = File(temporary.root, "work\n\"space").path
         val context = TerminalExecutionContext(TerminalEnvironment.DEBIAN, rootfs.path, workspace)
@@ -101,7 +106,7 @@ class TerminalExecutionContextTest {
     @Test fun descriptionIncludesConfiguredSharedFolderMappings() {
         val context = TerminalExecutionContext(
             linuxEnvironment = TerminalEnvironment.DEBIAN,
-            linuxRootfsPath = File(temporary.root, "terminal-user/proot/debian/rootfs").path,
+            linuxRootfsPath = posixTempPath("terminal-user/proot/debian/rootfs"),
             userWorkspacePath = "/eta/workspace",
             sharedMounts = listOf(
                 SharedFolderMount(name = "Download", sourcePath = "/sdcard/Download"),

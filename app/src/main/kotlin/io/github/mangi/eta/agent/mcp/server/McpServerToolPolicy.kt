@@ -68,7 +68,7 @@ internal object McpServerToolPolicy {
             ),
         )
         assign(McpExposureTier.TERMINAL, AgentTerminalToolCatalog.names + AgentFileToolCatalog.names + "read_image")
-        assign(McpExposureTier.WEB, listOf("web_search", "fetch_url", "browser_use"))
+        assign(McpExposureTier.WEB, listOf("web_search", "fetch_url", "browser_use", "image_search"))
         assign(
             McpExposureTier.PERSONAL,
             (

@@ -21,7 +21,9 @@ class McpServerToolPolicyTest {
         val excluded = setOf(
             "memory_get", "memory_write", "character_memory_get", "character_memory_write",
             "skills_list", "skills_read", "skills_read_resource", "skills_list_curated",
-            "skills_inspect_github", "skills_install_from_github", "generate_image",
+            "skills_inspect_github", "skills_install_from_github", "generate_image", "app_inspect",
+            // Flat 主会话专属工具（插件管理/任务清单/提问卡）不对外部 MCP 客户端公开。
+            "plugin_list", "plugin_validate", "plugin_stage_install", "update_task_list", "ask_user_question",
         )
         val unclassified = AgentToolRequirements.toolNames - McpServerToolPolicy.classifiedToolNames - excluded
         assertEquals(emptySet<String>(), unclassified)

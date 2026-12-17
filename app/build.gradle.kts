@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -5,16 +7,51 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val releaseStoreFile = System.getenv("ETA_RELEASE_STORE_FILE")
-val releaseStorePassword = System.getenv("ETA_RELEASE_STORE_PASSWORD")
-val releaseKeyAlias = System.getenv("ETA_RELEASE_KEY_ALIAS")
-val releaseKeyPassword = System.getenv("ETA_RELEASE_KEY_PASSWORD")
-val hasReleaseSigning = listOf(
-    releaseStoreFile,
-    releaseStorePassword,
-    releaseKeyAlias,
-    releaseKeyPassword
-).all { !it.isNullOrBlank() }
+val localKeystoreFile = rootProject.file("keystore.properties")
+val localKeystoreProps = Properties().apply {
+    if (localKeystoreFile.isFile) {
+        localKeystoreFile.inputStream().use { load(it) }
+    }
+}
+
+val envReleaseStoreFile = System.getenv("ETA_RELEASE_STORE_FILE")?.takeIf { it.isNotBlank() }
+val envReleaseStorePassword = System.getenv("ETA_RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val envReleaseKeyAlias = System.getenv("ETA_RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val envReleaseKeyPassword = System.getenv("ETA_RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasEnvReleaseSigning = listOf(
+    envReleaseStoreFile,
+    envReleaseStorePassword,
+    envReleaseKeyAlias,
+    envReleaseKeyPassword
+).all { it != null }
+
+val resolvedReleaseStoreFile = if (hasEnvReleaseSigning) {
+    file(requireNotNull(envReleaseStoreFile))
+} else {
+    localKeystoreProps.getProperty("storeFile")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { rootProject.file(it) }
+}
+val releaseStorePassword = if (hasEnvReleaseSigning) {
+    envReleaseStorePassword
+} else {
+    localKeystoreProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+}
+val releaseKeyAlias = if (hasEnvReleaseSigning) {
+    envReleaseKeyAlias
+} else {
+    localKeystoreProps.getProperty("keyAlias")?.trim()?.takeIf { it.isNotBlank() }
+}
+val releaseKeyPassword = if (hasEnvReleaseSigning) {
+    envReleaseKeyPassword
+} else {
+    localKeystoreProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+}
+val hasReleaseSigning = resolvedReleaseStoreFile?.isFile == true &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 java {
     toolchain {
@@ -43,8 +80,8 @@ android {
         minSdk = 34
         targetSdk = 37
         // versionCode 规则：yyyyMMdd + 两位当日序号（01 起），发版时随 versionName 一起手动递增。
-        versionCode = 2026121601
-        versionName = "4.0.2"
+        versionCode = 2026121701
+        versionName = "4.1.0-merged"
 
         ndk {
             // 同时过滤本地与依赖 AAR 的原生库，确保 APK 仅包含 ARM64。
@@ -55,7 +92,7 @@ android {
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(requireNotNull(releaseStoreFile))
+                storeFile = requireNotNull(resolvedReleaseStoreFile)
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
@@ -65,6 +102,7 @@ android {
 
     buildTypes {
         debug {
+            applicationIdSuffix = ".dev"
             // 版本名带构建类型标记，设置页与 APK 文件名据此区分 Debug 包
             versionNameSuffix = "-debug" + buildMetadataSuffix
             isMinifyEnabled = false
@@ -72,13 +110,19 @@ android {
         }
         release {
             versionNameSuffix = buildMetadataSuffix
-            signingConfig = signingConfigs.findByName("release")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("coexist") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".coexist"
+            versionNameSuffix = "-coexist" + buildMetadataSuffix
+            matchingFallbacks += listOf("release")
         }
     }
 
@@ -108,10 +152,15 @@ android {
         resources {
             // 合并 Xposed 模块声明，避免 release 裁剪后模块入口失效
             merges += "META-INF/xposed/*"
-            // 仅排除会引发打包冲突的签名/版本元数据，避免误伤 Compose 资源
+            // 仅排除会引发打包冲突或纯调试用途的元数据，避免误伤 Compose 资源与 Xposed 入口
+            excludes += "DebugProbesKt.bin"
             excludes += "META-INF/*.kotlin_module"
             excludes += "META-INF/INDEX.LIST"
             excludes += "META-INF/io.netty.versions.properties"
+            excludes += "META-INF/LICENSE*"
+            excludes += "META-INF/NOTICE*"
+            excludes += "META-INF/AL2.0"
+            excludes += "META-INF/LGPL2.1"
         }
     }
 
@@ -171,6 +220,8 @@ dependencies {
     implementation(libs.miuix.glass)
     implementation(libs.miuix.icons.symbol)
     implementation(libs.miuix.material)
+    // Flat UI 图标（合并保留；上游曾移除该依赖）
+    implementation(libs.material.icons.extended)
     implementation(libs.miuix.nav)
     implementation(libs.miuix.preference)
     implementation(libs.androidx.navigationevent)

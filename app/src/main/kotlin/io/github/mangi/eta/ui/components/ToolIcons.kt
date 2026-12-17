@@ -19,9 +19,11 @@ import top.yukonga.miuix.kmp.icon.symbol.GlobalVpn
 import top.yukonga.miuix.kmp.icon.symbol.GridView
 import top.yukonga.miuix.kmp.icon.symbol.HapticIntensity
 import top.yukonga.miuix.kmp.icon.symbol.Image
+import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Key
 import top.yukonga.miuix.kmp.icon.symbol.Keyboard
 import top.yukonga.miuix.kmp.icon.symbol.Layers
+import top.yukonga.miuix.kmp.icon.symbol.ListView
 import top.yukonga.miuix.kmp.icon.symbol.Location
 import top.yukonga.miuix.kmp.icon.symbol.Maintenance
 import top.yukonga.miuix.kmp.icon.symbol.MemoryFunction
@@ -88,8 +90,12 @@ internal fun iconForTool(toolId: String): VariableSymbol = when (toolId) {
     "press_key" -> MiuixIcons.Symbol.Keyboard
     "open_system_panel" -> MiuixIcons.Symbol.SmallWindow
     "read_image" -> MiuixIcons.Symbol.Image
+    "image_search", "搜图", "搜尋圖片", "Image search" -> MiuixIcons.Symbol.Image
+    "update_task_list" -> MiuixIcons.Symbol.ListView
+    "ask_user_question" -> MiuixIcons.Symbol.Info
     "skills_list", "skills_read", "skills_read_resource",
     "skills_list_curated", "skills_inspect_github", "skills_install_from_github",
+    "plugin_list", "plugin_validate", "plugin_stage_install",
         -> MiuixIcons.Symbol.Widget
     "device_info", "device_status", "set_device_state", "get_device_environment" ->
         MiuixIcons.Symbol.MyDevice
@@ -107,7 +113,7 @@ internal fun iconForTool(toolId: String): VariableSymbol = when (toolId) {
     "set_volume" -> MiuixIcons.Symbol.VolumeUp
     "top_memory_apps", "top_storage_apps" -> MiuixIcons.Symbol.Layers
     "recent_notifications", "search_notification_history" -> MiuixIcons.Symbol.Notifications
-    "inspect_app", "app_state_control" -> MiuixIcons.Symbol.Security2
+    "inspect_app", "app_state_control", "app_inspect" -> MiuixIcons.Symbol.Security2
     "get_logcat" -> MiuixIcons.Symbol.File
     "get_current_location", "search_saved_places" -> MiuixIcons.Symbol.Location
     "search_contacts" -> MiuixIcons.Symbol.Contacts
@@ -136,7 +142,7 @@ internal fun iconForTool(toolId: String): VariableSymbol = when (toolId) {
             "note" in toolId -> MiuixIcons.Symbol.Notes
             else -> MiuixIcons.Symbol.MyDevice
         }
-        toolId.startsWith("mcp_") -> MiuixIcons.Symbol.MoreConnections
+        toolId.startsWith("mcp_") || toolId.startsWith("plugin_") -> MiuixIcons.Symbol.MoreConnections
         else -> MiuixIcons.Symbol.Maintenance
     }
 }
